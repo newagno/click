@@ -208,7 +208,7 @@ function runBenchmark() {
     fs.mkdirSync(blackboxDir, { recursive: true });
 
     console.log('='.repeat(80));
-    console.log(`CryptoSnake Offline Simulation Benchmark (v3.9.14 Radar)`);
+    console.log(`CryptoSnake Offline Simulation Benchmark (v3.9.15 Arc-Rollout Radar)`);
     console.log(`Target Runs : ${opts.runs} valid runs (excluding spawn deaths < 45s)`);
     console.log(`Max Time    : ${opts.maxTime}s per run`);
     console.log(`Latency     : ${opts.latency}ms`);

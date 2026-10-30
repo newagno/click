@@ -637,6 +637,7 @@ class World {
             this._dropBody(victim);
 
             let bounty = 0;
+            const killerMassAtImpact = killer ? killer.mass : null;
             if (killer && killer.alive) {
                 killer.kills++;
                 bounty = Math.round(victim.coins * cfg.killBounty);
@@ -657,12 +658,12 @@ class World {
                     name: killer.name,
                     guild: killer.guild,
                     bot: killer.bot,
-                    mass: killer.mass,
+                    mass: killerMassAtImpact,
                     segIdx: segIdx
                 } : null,
                 cause: killer ? 'snake' : 'border',
                 killerSegIdx: segIdx,
-                killerMass: killer ? killer.mass : null,
+                killerMass: killerMassAtImpact,
                 bounty: bounty
             });
 
