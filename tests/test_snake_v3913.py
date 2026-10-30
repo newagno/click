@@ -28,34 +28,42 @@ def test_pct_function():
 
 
 def test_version():
-    assert BOT_VERSION == "3.9.13"
+    assert BOT_VERSION == "3.9.14"
 
 
 def test_bot_py_invariants():
     bot_path = Path(__file__).resolve().parent.parent / "src" / "snake" / "bot.py"
-    content = bot_path.read_text(encoding="utf-8")
+    bot_src = bot_path.read_text(encoding="utf-8")
 
     # Invariant: D1 clamp-before-eval (maxTurnRad defined before rawCandidates)
-    idx_turn = content.find("var maxTurnRad = 0.78")
-    idx_cand = content.find("var rawCandidates")
+    idx_turn = bot_src.find("var maxTurnRad = 0.78")
+    idx_cand = bot_src.find("var rawCandidates")
     assert idx_turn != -1, "var maxTurnRad = 0.78 not found"
     assert idx_cand != -1, "var rawCandidates not found"
     assert idx_turn < idx_cand, "var maxTurnRad must appear before var rawCandidates (D1)"
 
-    # Invariant: D4 selective shallow penalty
-    assert "if (dScore >= 1) shallowPenalty = 15.0" in content
+    # Strict v3.9.14 checks (Review items)
+    assert "w.dt" not in bot_src
+    assert "isThreat ?" not in bot_src
+    assert "if (absDelta >= 0.70)" in bot_src
+    assert "(Math.abs(enemyRel) - 0.15) / 0.45" in bot_src
+    assert "if (dScore >= 1) shallowPenalty = 15.0;" in bot_src
+    assert "else if (headingDanger >= 3) shallowPenalty = 5.2;" in bot_src
+    assert "straightSafe" not in bot_src
+    assert "staleToken" in bot_src
+    assert "polyPts" in bot_src
 
     # Invariant: D5 sideFactor
-    assert "16.5 * sideFactor" in content
+    assert "16.5 * sideFactor" in bot_src
 
     # Invariants: Telemetry & Resilience
-    assert "window.__blackBox" in content
-    assert "finishOk" in content
-    assert "consecutive_errors" in content
+    assert "window.__blackBox" in bot_src
+    assert "finishOk" in bot_src
+    assert "consecutive_errors" in bot_src
 
     # Invariant: Obsolete / harmful constructs absent
-    assert "normFactor" not in content
-    assert "towardEnemyPen += 16.5;" not in content
+    assert "normFactor" not in bot_src
+    assert "towardEnemyPen += 16.5;" not in bot_src
 
 
 def test_embedded_js_syntax():
@@ -88,30 +96,36 @@ def test_embedded_js_syntax():
                 os.remove(tf_name)
 
 
-def test_mock_round_telemetry_and_blackbox(capsys, monkeypatch):
+def test_mock_round_telemetry_and_blackbox(capsys, monkeypatch, tmp_path):
     import src.snake.bot as bot_mod
+
+    # Direct blackbox dumps to tmp_path to prevent polluting logs/blackbox/
+    test_bb_dir = tmp_path / "logs" / "blackbox"
+    monkeypatch.setattr(bot_mod, "BLACKBOX_DIR", test_bb_dir)
 
     # Setup simulated responses for safe_eval
     call_count = {"ticks": 0}
     fake_blackbox = [
         {
-            "tick_idx": i,
             "t": 1700000000000 + i * 50,
-            "coins": 100 + i * 10,
-            "mass": 500,
-            "hx": 100,
-            "hy": 100,
-            "heading": 0.0,
-            "target_angle": 0.5,
-            "raycast_danger": 0,
-            "primary_danger": 0,
-            "heading_danger": 0,
-            "min_skin_dist": 150,
-            "min_enemy_dist": 200,
-            "is_boosting": False,
-            "phase": 2,
-            "nearest_enemy": None,
-            "enemies_count": 5,
+            "dt": 60,
+            "js": 2,
+            "x": 100,
+            "y": 100,
+            "m": 500,
+            "mr": 20,
+            "hdg": 0.0,
+            "ang": 0.0,
+            "tgt": 0.5,
+            "ed": 200,
+            "sd": 150,
+            "pD": 0,
+            "hD": 0,
+            "ev": 0,
+            "lock": False,
+            "actualBoost": False,
+            "cands": {0: 0},
+            "en": [{"n": "test", "m": 100, "r": 15, "d": 200, "hx": 200, "hy": 200, "hd": 0.0, "pts": [200, 200]}],
         }
         for i in range(1, 10)
     ]
@@ -170,12 +184,12 @@ def test_mock_round_telemetry_and_blackbox(capsys, monkeypatch):
                 }
         if "window.__blackBox = [];" in script:
             return None
-        if "return window.__engineKeys || [];" in script:
-            return ["alive", "angle", "mass", "pts", "r"]
+        if "window.__engineKeys" in script:
+            return {"me": {"alive": True, "mass": 500}, "bot": None, "world": {"radius": 2000}}
         if "return window.__blackBox || [];" in script:
             return fake_blackbox
         if "window.__immunityStats" in script:
-            return {"recovered": 1, "rollbacks": 0, "softErrors": 0, "finishCalls": 1, "finishOk": True}
+            return {"recovered": 1, "rollbacks": 0, "softErrors": 0, "finishCalls": 1, "finishOk": True, "finishErr": "", "staleToken": False}
         if "return hud && !hud.hidden;" in script or "#cs-hud" in script:
             return True
         if ".cs-char.cs-hero-near" in script:
@@ -222,12 +236,15 @@ def test_mock_round_telemetry_and_blackbox(capsys, monkeypatch):
 
     # Verify engine keys output on tick 5
     assert "[ENGINE-KEYS]" in captured
-    assert "['alive', 'angle', 'mass', 'pts', 'r']" in captured
+    assert "'me'" in captured
 
     # Verify black-box table and dump
     assert "[BLACK-BOX]" in captured
     assert "ТЕЛЕМЕТРІЯ ОСТАННІХ 40 ТІКІВ ПЕРЕД ЗАГИБЕЛЛЮ" in captured
-    assert "Дамп збережено: logs/blackbox/death_run1_" in captured
+    assert "Дамп збережено:" in captured
+    assert "death_run1_" in captured
+    assert any(test_bb_dir.glob("death_run1_*.json")), "Blackbox file should be saved in test_bb_dir"
+    assert not list(Path("logs/blackbox").glob("death_run1_*.json")), "No mock files should pollute logs/blackbox/"
 
     # Verify latency stats output
     assert "[LATENCY] Loop p50:" in captured
@@ -236,3 +253,4 @@ def test_mock_round_telemetry_and_blackbox(capsys, monkeypatch):
     # Verify immunity summary
     assert "[IMMUNITY] Recovered: 1" in captured
     assert "Finish Calls: 1" in captured
+    assert "staleToken=False" in captured

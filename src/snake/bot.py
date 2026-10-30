@@ -26,7 +26,8 @@ COOKIE_FILE = PROJECT_ROOT / "incrypted_cookies.json"
 GAME_URL = "https://incrypted.com/cryptosnake/"
 BASE_URL = "https://incrypted.com"
 DRY_RUN = os.getenv("DRY_RUN", "0").lower() in ("1", "true", "yes")
-BOT_VERSION = "3.9.13"
+BOT_VERSION = "3.9.14"
+BLACKBOX_DIR = Path("logs/blackbox")
 
 
 def _pct(vals, q):
@@ -383,7 +384,7 @@ def is_session_timeout(elapsed: float, is_ci: bool) -> bool:
         env_max = int(os.getenv("MAX_DURATION", "0") or "0")
     except ValueError:
         env_max = 0
-    limit = max(base_limit, env_max + 200)
+    limit = max(base_limit, env_max + 400)
     return elapsed >= (limit + 60)
 
 
@@ -722,7 +723,7 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
                         // 4. Надійна імунізація CryptoSnakeVerifiedRun (прогресивний таймаут + wake-up сокета + захист від invalid при мережевих лагах)
                         if (window.CryptoSnakeVerifiedRun && window.CryptoSnakeVerifiedRun.prototype && !window.__verifyHooked) {
                             const proto = window.CryptoSnakeVerifiedRun.prototype;
-                            window.__immunityStats = window.__immunityStats || { recovered: 0, rollbacks: 0, softErrors: 0, finishCalls: 0, finishOk: false, finishErr: '' };
+                            window.__immunityStats = window.__immunityStats || { recovered: 0, rollbacks: 0, softErrors: 0, finishCalls: 0, finishOk: false, finishErr: '', staleToken: false };
                             const origStart = proto.start;
                             proto.start = function() {
                                 window.__activeVerifiedRun = this;
@@ -745,9 +746,6 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
                             proto.request = async function(action, payload) {
                                 if (action === 'abandon') {
                                     return { ok: true };
-                                }
-                                if (action === 'finish') {
-                                    window.__immunityStats.finishCalls = (window.__immunityStats.finishCalls || 0) + 1;
                                 }
                                 let lastErr;
                                 const timeouts = (action === 'finish') ? [22000, 28000, 30000] : [24000, 24000];
@@ -774,25 +772,17 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
                                                 }, tLimit);
                                             })
                                         ]);
-                                        if (action === 'finish') {
-                                            window.__immunityStats.finishOk = true;
-                                            window.__immunityStats.finishErr = '';
-                                        }
                                         return res;
                                     } catch (err) {
                                         lastErr = err;
                                         const errCode = String((err && (err.code || err.message)) || '');
                                         const errStatus = (err && err.status) || 0;
-                                        if (action === 'finish') {
-                                            window.__immunityStats.finishErr = (err && (err.message || err.toString())) || 'unknown';
-                                        }
-                                        if (err && (err.message === 'checkpoint_sequence' || err.message === 'checkpoint_early')) {
-                                            window.__immunityStats.recovered = (window.__immunityStats.recovered || 0) + 1;
-                                        }
                                         window.__immunityStats.softErrors = (window.__immunityStats.softErrors || 0) + 1;
                                         // Якщо сервер повернув checkpoint_sequence на try 1 або try 2 — цей seq уже записаний у БД сервера.
                                         // Зберігаємо this.checkpoint, щоб не затерти токен порожнім рядком!
                                         if (errCode === 'checkpoint_sequence' && action === 'checkpoint') {
+                                            window.__immunityStats.recovered = (window.__immunityStats.recovered || 0) + 1;
+                                            window.__immunityStats.staleToken = true;
                                             window.__lastVerifyError = '';
                                             const committedSeq = Number(payload && payload.seq) || (this.seq + 1);
                                             const keepCheckpoint = (payload && payload.checkpoint) || this.checkpoint || 'ok';
@@ -817,6 +807,7 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
                             // Захист send('checkpoint' / 'finish'): відкат this.seq при подвійному таймауті + приховування #cs-run-warning (.hidden = true)
                             const origSend = proto.send;
                             proto.send = async function(action, stats, motion) {
+                                if (action === 'finish') window.__immunityStats.finishCalls = (window.__immunityStats.finishCalls || 0) + 1;
                                 const prevSeq = this.seq;
                                 const prevCheckpoint = this.checkpoint;
                                 if (action === 'checkpoint' || action === 'finish') {
@@ -824,6 +815,10 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
                                 }
                                 try {
                                     const res = await origSend.call(this, action, stats, motion);
+                                    if (action === 'finish') {
+                                        window.__immunityStats.finishOk = true;
+                                        window.__immunityStats.finishErr = '';
+                                    }
                                     this.invalid = false;
                                     const warnEl = document.getElementById('cs-run-warning');
                                     if (warnEl && !warnEl.hidden) {
@@ -833,6 +828,9 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
                                     return res;
                                 } catch (err) {
                                     const errCode = String((err && (err.code || err.message)) || '');
+                                    if (action === 'finish') {
+                                        window.__immunityStats.finishErr = errCode || 'finish_failed';
+                                    }
                                     const isFatal = (
                                         errCode === 'run_closed' ||
                                         errCode === 'season_ended' ||
@@ -1108,7 +1106,7 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
                 last_phase = 1
                 last_mass_val = 0
                 last_mass_time = time.time()
-                safe_eval(sb, "window.__blackBox = [];")
+                safe_eval(sb, "window.__blackBox = []; window.__engineKeysDumped = false; window.__lastTickMs = 0; window.__actualBoost = false; window.__immunityStats = {recovered:0, rollbacks:0, softErrors:0, finishCalls:0, finishOk:false, finishErr:'', staleToken:false}; window.__headHunterOn = " + ("true" if os.getenv("HEAD_HUNTER", "0") == "1" else "false") + ";")
                 consecutive_errors = 0
                 latencies = []
                 js_latencies = []
@@ -1116,6 +1114,11 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
                 prev_hy = None
                 prev_pos_time = None
                 v_est = 170.0
+                decision = None
+                me_mass = 0.0
+                min_enemy_dist = 9999.0
+                cluster_mass = 0.0
+                cluster_dist = 0.0
                 FINISH_GRACE = 0 if DRY_RUN else 75
                 while (time.time() - start_time) < (max_duration + FINISH_GRACE):
                     loop_t0 = time.perf_counter()
@@ -1325,9 +1328,24 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
                                 var pathSafeSteeringBlocked = Boolean(bestCluster && bestCluster.dist > 1 && !isPathSafe);
                                 var blockSteeringOnUnsafe = Boolean(window.__blockSteeringOnUnsafe) && meMass > 400;
 
-                                // 3. Ухилення від ворожих змій (v3.9.13 Argon Stage 0: Skin-to-Skin + Top-3 Segments + Engine Keys)
-                                var mySnake = me;
-                                window.__engineKeys = Object.keys(mySnake || {}).sort();
+                                // 3. Ухилення від ворожих змій (v3.9.14 Argon Stage 0: Skin-to-Skin + Top-3 Segments + Engine Keys)
+                                if (!window.__engineKeysDumped) {
+                                    window.__engineKeysDumped = true;
+                                    try {
+                                        var __nums = function(o) {
+                                            var r = {};
+                                            if (!o) return r;
+                                            for (var k of Object.keys(o)) {
+                                                var v = o[k];
+                                                if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'string') r[k] = v;
+                                            }
+                                            return r;
+                                        };
+                                        var __botSample = null;
+                                        for (var __s of w.snakes.values()) { if (__s.bot) { __botSample = __s; break; } }
+                                        window.__engineKeys = { me: __nums(me), bot: __botSample ? __nums(__botSample) : null, world: __nums(w) };
+                                    } catch (eKeys) {}
+                                }
 
                                 var avoidRadius = (meMass < 220) ? 230 : Math.max(205, Math.min(255, 180 + meMass * 0.04));
                                 var avoidFx = 0;
@@ -1349,91 +1367,90 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
 
                                     var otherMass = other.mass || 0;
                                     var oR = other.r || (10 + Math.min(26, 0.9 * Math.sqrt(otherMass)));
-                                    var isThreat = Boolean(otherMass >= meMass * 0.95);
-                                    var headMult = isThreat ? 2.8 : 1.2;
-
-                                    var ohx = other.pts[0];
-                                    var ohy = other.pts[1];
-                                    var headCenterDist = Math.hypot(ohx - hx, ohy - hy);
-                                    var headSkinDist = headCenterDist - meR - oR;
-                                    var headAngle = Math.atan2(ohy - hy, ohx - hx);
-
-                                    var enemyDangerForce = 0.0;
+                                    var thisMinDist = 9999;
                                     var stepP = other.pts.length <= 8 ? 2 : 4;
-                                    var bodySegments = [];
+                                    var bodyForces = [];
 
                                     for (var p = 0; p < other.pts.length; p += stepP) {
                                         var ox = other.pts[p];
                                         var oy = other.pts[p + 1];
-                                        var centerDist = Math.hypot(ox - hx, oy - hy);
-                                        var skinDist = centerDist - meR - oR;
-                                        var segCos = ((ox - hx) / (centerDist || 1)) * headingX + ((oy - hy) / (centerDist || 1)) * headingY;
-
-                                        if (centerDist < minEnemyDist) {
-                                            minEnemyDist = centerDist;
+                                        var odist = Math.hypot(ox - hx, oy - hy);
+                                        if (odist < thisMinDist) thisMinDist = odist;
+                                        if (odist < minEnemyDist) {
+                                            minEnemyDist = odist;
                                             minEx = ox;
                                             minEy = oy;
                                             nearestEnemy = {
                                                 id: other.id,
                                                 name: other.name || ('Snake#' + other.id),
                                                 mass: Math.round(otherMass),
-                                                dist: Math.round(centerDist),
+                                                dist: Math.round(odist),
                                                 is_head: (p === 0)
                                             };
                                         }
+
+                                        var skinDist = Math.max(12.0, odist - (meR + oR) * 0.85);
                                         if (skinDist < minSkinDist) {
                                             minSkinDist = skinDist;
                                         }
-                                        if (segCos > 0.25 && centerDist < minFrontEnemyDist) {
-                                            minFrontEnemyDist = centerDist;
+
+                                        var segCos = ((ox - hx) / (odist || 1)) * headingX + ((oy - hy) / (odist || 1)) * headingY;
+                                        if (segCos > 0.25 && odist < minFrontEnemyDist) {
+                                            minFrontEnemyDist = odist;
                                         }
 
-                                        if (p === 0) {
-                                            var effHeadMult = headMult;
-                                            if (other.pts.length >= 4) {
-                                                var evx = ox - other.pts[2];
-                                                var evy = oy - other.pts[3];
-                                                var evNorm = Math.hypot(evx, evy) || 1.0;
-                                                var appCos = ((hx - ox) / (centerDist || 1)) * (evx / evNorm) + ((hy - oy) / (centerDist || 1)) * (evy / evNorm);
-                                                if (appCos > 0.2) effHeadMult *= (1.0 + 0.65 * appCos);
-                                            }
-                                            if (centerDist < avoidRadius && centerDist > 1) {
-                                                var effSkin = Math.max(10.0, skinDist);
-                                                var closeBoost = (centerDist < 155) ? ((centerDist < 105) ? 3.0 : 1.85) : 1.0;
-                                                var hForce = (105.0 * effHeadMult * closeBoost) / (effSkin * effSkin);
-                                                avoidFx += ((hx - ox) / centerDist) * hForce;
-                                                avoidFy += ((hy - oy) / centerDist) * hForce;
-                                                enemyDangerForce += hForce;
-                                            }
-                                        } else {
-                                            bodySegments.push({ ox: ox, oy: oy, centerDist: centerDist, skinDist: skinDist });
+                                        var headMultiplier = (p === 0) ? ((other.id === huntedEnemyId) ? 0.30 : 2.8) : 1.0;
+                                        if (p === 0 && other.pts.length >= 4) {
+                                            var evx = ox - other.pts[2];
+                                            var evy = oy - other.pts[3];
+                                            var evNorm = Math.hypot(evx, evy) || 1.0;
+                                            var appCos = ((hx - ox) / (odist || 1)) * (evx / evNorm) + ((hy - oy) / (odist || 1)) * (evy / evNorm);
+                                            if (appCos > 0.2) headMultiplier *= (1.0 + 0.65 * appCos);
                                         }
-                                    }
 
-                                    if (bodySegments.length > 0) {
-                                        bodySegments.sort(function(a, b) { return a.centerDist - b.centerDist; });
-                                        var topSegments = bodySegments.slice(0, 3);
-                                        for (var seg of topSegments) {
-                                            if (seg.centerDist < avoidRadius && seg.centerDist > 1) {
-                                                var effBodySkin = Math.max(10.0, seg.skinDist);
-                                                var bCloseBoost = (seg.centerDist < 155) ? ((seg.centerDist < 105) ? 3.0 : 1.85) : 1.0;
-                                                var bForce = (105.0 * 1.0 * bCloseBoost) / (effBodySkin * effBodySkin);
-                                                avoidFx += ((hx - seg.ox) / seg.centerDist) * bForce;
-                                                avoidFy += ((hy - seg.oy) / seg.centerDist) * bForce;
-                                                enemyDangerForce += bForce;
+                                        if (odist < avoidRadius && odist > 1) {
+                                            var closeBoost = (odist < 155) ? ((odist < 105) ? 3.0 : 1.85) : 1.0;
+                                            var force = (105.0 * headMultiplier * closeBoost) / (skinDist * skinDist);
+                                            var fx = ((hx - ox) / odist) * force;
+                                            var fy = ((hy - oy) / odist) * force;
+                                            if (p === 0) {
+                                                avoidFx += fx;
+                                                avoidFy += fy;
+                                            } else {
+                                                bodyForces.push([fx, fy, force]);
                                             }
                                         }
                                     }
 
-                                    enemySnapList.push({
-                                        id: other.id,
-                                        mass: Math.round(otherMass),
-                                        isThreat: isThreat,
-                                        headSkinDist: Math.round(headSkinDist),
-                                        headAngle: headAngle,
-                                        dist: Math.round(headCenterDist),
-                                        dangerForce: enemyDangerForce
-                                    });
+                                    if (bodyForces.length > 0) {
+                                        bodyForces.sort(function(a, b) { return b[2] - a[2]; });
+                                        var top3 = bodyForces.slice(0, 3);
+                                        for (var bf of top3) {
+                                            avoidFx += bf[0];
+                                            avoidFy += bf[1];
+                                        }
+                                    }
+
+                                    if (thisMinDist < 360 && enemySnapList.length < 10) {
+                                        try {
+                                            var ehx2 = (other.pts.length >= 4) ? (other.pts[0] - other.pts[2]) : 0;
+                                            var ehy2 = (other.pts.length >= 4) ? (other.pts[1] - other.pts[3]) : 0;
+                                            var polyPts = [];
+                                            for (var pi = 0; pi < other.pts.length && polyPts.length < 24; pi += 4) {
+                                                polyPts.push(Math.round(other.pts[pi]), Math.round(other.pts[pi + 1]));
+                                            }
+                                            enemySnapList.push({
+                                                n: String(other.name || ('#' + other.id)).slice(0, 10),
+                                                m: Math.round(otherMass),
+                                                r: Math.round(oR),
+                                                d: Math.round(thisMinDist),
+                                                hx: Math.round(other.pts[0]),
+                                                hy: Math.round(other.pts[1]),
+                                                hd: Number(Math.atan2(ehy2, ehx2).toFixed(2)),
+                                                pts: polyPts
+                                            });
+                                        } catch (eSnap) {}
+                                    }
                                 }
 
                                 // Далекобійний магніт: збалансована тяга (cappedMass 380) із суворим круговим гасінням при ворогах < 165px
@@ -1575,10 +1592,13 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
                                     return 0;
                                 };
 
-                                var enemyBearing = Math.atan2(minEy - hy, minEx - hx);
+                                var nowMs = Date.now();
+                                var tickDtMs = window.__lastTickMs ? (nowMs - window.__lastTickMs) : 60;
+                                window.__lastTickMs = nowMs;
+
+                                var enemyBearing = (Math.hypot(avoidFx, avoidFy) > 0.005) ? Math.atan2(-avoidFy, -avoidFx) : Math.atan2(minEy - hy, minEx - hx);
                                 var enemyRel = Math.atan2(Math.sin(enemyBearing - currentHeading), Math.cos(enemyBearing - currentHeading));
 
-                                var nowMs = Date.now();
                                 if (window.__evadeLockUntil && nowMs < window.__evadeLockUntil && window.__evadeLockAngle !== undefined) {
                                     var lockDanger = checkRaySafety(window.__evadeLockAngle);
                                     var lockEnemyClearance = Math.abs(Math.atan2(Math.sin(window.__evadeLockAngle - enemyBearing), Math.cos(window.__evadeLockAngle - enemyBearing)));
@@ -1597,7 +1617,9 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
                                 var raycastDeltaDeg = 0;
                                 var raycastDanger = Math.max(primaryDanger, headingDanger);
                                 var closeEmergency = (minSkinDist < 45 && raycastDanger >= 1);
-                                // Hard Evade v3.9.13: D1 clamp-before-eval, D3 skin-to-skin, D4 selective shallow, D5 sideFactor
+                                var candDebug = {};
+
+                                // Hard Evade v3.9.14: D1 clamp-before-eval, D3 skin-to-skin, D4 selective shallow, D5 sideFactor
                                 if (primaryDanger >= 2 || headingDanger >= 3 || closeEmergency) {
                                     var maxTurnRad = 0.78;
                                     if (raycastDanger >= 4 || closeEmergency) {
@@ -1622,33 +1644,29 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
                                         var testAngle = currentHeading + delta;
                                         var dScore = checkRaySafety(testAngle);
                                         var absDelta = Math.abs(delta);
-                                        // Перевірка дуги повороту: не дозволяємо крутити на ±47°..100° крізь ніс близького ворога
-                                        if (absDelta >= 0.80) {
+                                        // Перевірка дуги повороту: поріг absDelta >= 0.70 (не 0.80!)
+                                        if (absDelta >= 0.70) {
                                             var midDanger = checkRaySafety(currentHeading + delta * 0.5);
                                             if (midDanger >= 2) {
                                                 dScore = Math.max(dScore, midDanger);
                                             }
                                         }
+                                        candDebug[Math.round(delta * 180 / Math.PI)] = dScore;
                                         var dangerCost = dangerWeights[dScore] || 0.0;
                                         var angleDiff = Math.abs(Math.atan2(Math.sin(testAngle - targetAngle), Math.cos(testAngle - targetAngle)));
                                         var enemyClearance = Math.abs(Math.atan2(Math.sin(testAngle - enemyBearing), Math.cos(testAngle - enemyBearing)));
-                                        var towardEnemyPen = (minEnemyDist < 220 && enemyClearance < 1.35) ? ((1.35 - enemyClearance) * 4.2) : 0.0;
-                                        var sideFactor = Math.max(0, Math.min(1.0, (Math.abs(enemyRel) - 0.15) / 0.50));
-                                        if (minEnemyDist < 180 && sideFactor > 0 && delta !== 0 && Math.sign(delta) === Math.sign(enemyRel)) {
-                                            towardEnemyPen += 16.5 * sideFactor;
+                                        var towardEnemyPen = (minSkinDist < 150 && enemyClearance < 1.35) ? ((1.35 - enemyClearance) * 4.2) : 0.0;
+                                        if (minSkinDist < 110 && delta !== 0 && Math.sign(delta) === Math.sign(enemyRel)) {
+                                            var sideFactor = Math.max(0.0, Math.min(1.0, (Math.abs(enemyRel) - 0.15) / 0.45)) * Math.max(0.0, Math.min(1.0, (2.4 - Math.abs(enemyRel)) / 0.6));
+                                            towardEnemyPen += 16.5 * sideFactor * Math.min(1.0, absDelta / 0.55);
                                         }
-                                        // Захист від фліпу: при ворогах <160px або lv.3+ штраф 19.0 перебиває dScore=1 (4.2) та dScore=2 (16.0), дозволяючи зміну сторони лише при dScore>=3 (38.0+)
-                                        var flipPenalty = (prevSign !== 0 && delta !== 0 && Math.sign(delta) !== prevSign) ? ((minEnemyDist < 160 || raycastDanger >= 3) ? 19.0 : 5.5) : 0.0;
-                                        // Елімінація кута 16° (absDelta < 0.45): вибірковий штраф D4
-                                        var straightSafe = (delta === 0 && dScore === 0 && headingDanger === 0 && minFrontEnemyDist >= 150 && enemyClearance >= 1.05 && angleDiff >= 0.55);
+                                        // Захист від фліпу: при ворогах <90px або lv.3+ штраф 19.0
+                                        var flipPenalty = (prevSign !== 0 && delta !== 0 && Math.sign(delta) !== prevSign) ? ((minSkinDist < 90 || raycastDanger >= 3) ? 19.0 : 5.5) : 0.0;
+                                        // D4: selective shallow penalty (15.0 / 5.2)
                                         var shallowPenalty = 0.0;
-                                        if (needStrongEvade && !straightSafe) {
-                                            if (absDelta < 0.45) {
-                                                if (dScore >= 1) shallowPenalty = 15.0;
-                                                else if (headingDanger >= 3) shallowPenalty = 15.0;
-                                            } else if ((headingDanger >= 3 || closeEmergency) && absDelta < 0.75) {
-                                                shallowPenalty = 4.5;
-                                            }
+                                        if (needStrongEvade && absDelta < 0.45) {
+                                            if (dScore >= 1) shallowPenalty = 15.0;
+                                            else if (headingDanger >= 3) shallowPenalty = 5.2;
                                         }
                                         var trapPenalty = (primaryDanger >= 3 && angleDiff < 0.70) ? 5.0 : ((primaryDanger === 2 && angleDiff < 0.45) ? 2.5 : 0.0);
                                         var outCos = (distFromCenter > safeRadius - 120) ? ((hx * Math.cos(testAngle) + hy * Math.sin(testAngle)) / (distFromCenter || 1)) : -1.0;
@@ -1704,30 +1722,22 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
                                 var shouldBoost = boostCandidate && isPathSafe;
                                 var pathSafeBlocked = boostCandidate && !isPathSafe;
 
-                                window.__blackBoxTick = (window.__blackBoxTick || 0) + 1;
-                                window.__blackBox = window.__blackBox || [];
-                                window.__blackBox.push({
-                                    t: Date.now(),
-                                    tick_idx: window.__blackBoxTick,
-                                    coins: Number(currentCoins) || 0,
-                                    mass: Math.round(meMass),
-                                    hx: Math.round(hx),
-                                    hy: Math.round(hy),
-                                    heading: Number(currentHeading.toFixed(3)),
-                                    target_angle: Number(targetAngle.toFixed(3)),
-                                    raycast_danger: raycastDanger,
-                                    primary_danger: primaryDanger,
-                                    heading_danger: headingDanger,
-                                    min_skin_dist: Math.round(minSkinDist),
-                                    min_enemy_dist: Math.round(minEnemyDist),
-                                    is_boosting: Boolean(shouldBoost),
-                                    phase: phase,
-                                    nearest_enemy: nearestEnemy,
-                                    enemies_count: enemySnapList.length
-                                });
-                                if (window.__blackBox.length > 80) {
-                                    window.__blackBox.shift();
-                                }
+                                var jsMs = performance.now() - jsT0;
+                                try {
+                                    window.__blackBox = window.__blackBox || [];
+                                    enemySnapList.sort(function(a, b) { return a.d - b.d; });
+                                    window.__blackBox.push({
+                                        t: nowMs, dt: tickDtMs, js: Math.round(jsMs),
+                                        x: Math.round(hx), y: Math.round(hy), m: Math.round(meMass), mr: Math.round(meR),
+                                        hdg: Number(currentHeading.toFixed(2)), ang: Number((rawAng || 0).toFixed(2)), tgt: Number(targetAngle.toFixed(2)),
+                                        ed: Math.round(minEnemyDist), sd: Math.round(minSkinDist),
+                                        pD: primaryDanger, hD: headingDanger, ev: raycastDeltaDeg,
+                                        lock: Boolean(window.__evadeLockUntil && nowMs < window.__evadeLockUntil),
+                                        actualBoost: Boolean(window.__actualBoost || me.boosting),
+                                        cands: candDebug, en: enemySnapList.slice(0, 3)
+                                    });
+                                    if (window.__blackBox.length > 80) window.__blackBox.shift();
+                                } catch (eBB) {}
 
                                 return {
                                     is_dead: isDead,
@@ -1760,8 +1770,8 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
                                     hy: Math.round(hy),
                                     arena_radius: arenaRadius,
                                     skin_dist: Math.round(minSkinDist),
-                                    tick_dt_ms: Math.round((w.dt || 0.016) * 1000),
-                                    js_ms: Math.round(performance.now() - jsT0)
+                                    tick_dt_ms: tickDtMs,
+                                    js_ms: Math.round(jsMs)
                                 };
                             })()
                         """)
@@ -1802,24 +1812,24 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
                                     print("-" * 95)
                                     last_40 = raw_bb[-40:]
                                     t_start_bb = last_40[0].get("t", 0)
-                                    for entry in last_40:
+                                    for idx_e, entry in enumerate(last_40):
                                         dt_s = (entry.get("t", 0) - t_start_bb) / 1000.0
                                         line_str = (
-                                            f"{entry.get('tick_idx', 0):>5} | "
+                                            f"{entry.get('tick_idx', idx_e + 1):>5} | "
                                             f"{dt_s:>7.2f}s | "
                                             f"{entry.get('coins', 0):>7} | "
-                                            f"{entry.get('mass', 0):>6} | "
-                                            f"{entry.get('min_skin_dist', 9999):>6} | "
-                                            f"lv.{entry.get('raycast_danger', 0):>2} | "
-                                            f"{entry.get('heading', 0.0):>6.2f} | "
-                                            f"{entry.get('target_angle', 0.0):>6.2f} | "
-                                            f"{'YES' if entry.get('is_boosting') else 'no':>5}"
+                                            f"{entry.get('m', entry.get('mass', 0)):>6} | "
+                                            f"{entry.get('sd', entry.get('min_skin_dist', 9999)):>6} | "
+                                            f"lv.{entry.get('pD', entry.get('raycast_danger', 0)):>2} | "
+                                            f"{entry.get('hdg', entry.get('heading', 0.0)):>6.2f} | "
+                                            f"{entry.get('tgt', entry.get('target_angle', 0.0)):>6.2f} | "
+                                            f"{'YES' if entry.get('actualBoost', entry.get('is_boosting', False)) else 'no':>5}"
                                         )
                                         print(line_str)
                                     print("=" * 95)
 
-                                    os.makedirs("logs/blackbox", exist_ok=True)
-                                    dump_filename = f"logs/blackbox/death_run{run_idx}_{int(time.time())}.json"
+                                    BLACKBOX_DIR.mkdir(parents=True, exist_ok=True)
+                                    dump_filename = str(BLACKBOX_DIR / f"death_run{run_idx}_{int(time.time())}.json")
                                     try:
                                         with open(dump_filename, "w", encoding="utf-8") as f_dump:
                                             json.dump(raw_bb, f_dump, indent=2, ensure_ascii=False)
@@ -1961,6 +1971,7 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
                                     
                                     if not DRY_RUN:
                                         try:
+                                            safe_eval(sb, "window.__actualBoost = false;")
                                             sb.driver.execute_cdp_cmd("Input.dispatchKeyEvent", {
                                                 "type": "keyUp",
                                                 "windowsVirtualKeyCode": 32,
@@ -1972,6 +1983,8 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
                                             })
                                         except Exception as e_cdp:
                                             print(f"[BOT] Помилка keyUp Space: {e_cdp}")
+                                    else:
+                                        safe_eval(sb, "window.__actualBoost = false;")
                                     boost_active = False
                                     # Перевірений кулдаун із 9642-секундного марафону (0.75с каскад при великому кластері і ворогах > 240px)
                                     cd_sec = 0.75 if (mass_diff > 0 and cluster_mass >= 60 and min_enemy_dist > 240) else (3.5 if mass_diff <= 0 else 2.0)
@@ -1983,13 +1996,14 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
                             elif should_boost and (now >= boost_cooldown_until):
                                 if DRY_RUN:
                                     print(f"[DRY_RUN BOOST] 🚀 АКТИВАЦІЯ (імітація)! Кластер: {cluster_mass:.1f} маси на {cluster_dist:.0f}px, Ворог: {min_enemy_dist:.0f}px, Маса: {me_mass:.0f}")
+                                    safe_eval(sb, "window.__actualBoost = true;")
                                     boost_active = True
                                     boost_start_time = now
                                     boost_start_mass = me_mass
                                     boost_triggers_count += 1
                                 else:
                                     try:
-                                        safe_eval(sb, "var c = document.querySelector('#cs-canvas'); if (c) { if (!c.hasAttribute('tabindex')) c.setAttribute('tabindex', '-1'); c.focus(); }")
+                                        safe_eval(sb, "var c = document.querySelector('#cs-canvas'); if (c) { if (!c.hasAttribute('tabindex')) c.setAttribute('tabindex', '-1'); c.focus(); } window.__actualBoost = true;")
                                         sb.driver.execute_cdp_cmd("Input.dispatchKeyEvent", {
                                             "type": "keyDown",
                                             "windowsVirtualKeyCode": 32,
@@ -2068,6 +2082,7 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
 
                 # Забезпечуємо відпускання клавіші Space після завершення забігу
                 if boost_active:
+                    safe_eval(sb, "window.__actualBoost = false;")
                     if not DRY_RUN:
                         try:
                             sb.driver.execute_cdp_cmd("Input.dispatchKeyEvent", {
@@ -2096,7 +2111,10 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
                     finish_confirmed = False
                     print("[BOT] Очікуємо підтвердження finish() від сервера (до 95с)...")
                     while time.time() - finish_t0 < 95.0:
-                        imm = safe_eval(sb, "return window.__immunityStats || {};") or {}
+                        try:
+                            imm = safe_eval(sb, "return window.__immunityStats || {};") or {}
+                        except Exception:
+                            imm = {}
                         if imm.get("finishOk"):
                             wait_time = time.time() - finish_t0
                             print(f"[FINISH-OK] Забіг підтверджено сервером за {wait_time:.1f}с!")
@@ -2109,8 +2127,14 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
                     if not finish_confirmed and not imm.get("finishErr"):
                         print("[BOT] ⚠️ Таймаут очікування finishOk (95с).")
 
-                imm = safe_eval(sb, "return window.__immunityStats || {};") or {}
-                print(f"[IMMUNITY] Recovered: {imm.get('recovered', 0)} | Rollbacks: {imm.get('rollbacks', 0)} | Soft Errors: {imm.get('softErrors', 0)} | Finish Calls: {imm.get('finishCalls', 0)} | Finish Ok: {imm.get('finishOk', False)}")
+                try:
+                    imm = safe_eval(sb, "return window.__immunityStats || {};") or {}
+                except Exception:
+                    imm = {}
+                stale_token_val = imm.get('staleToken', False)
+                print(f"[IMMUNITY] Recovered: {imm.get('recovered', 0)} | Rollbacks: {imm.get('rollbacks', 0)} | Soft Errors: {imm.get('softErrors', 0)} | Finish Calls: {imm.get('finishCalls', 0)} | Finish Ok: {imm.get('finishOk', False)} | staleToken={stale_token_val}")
+                if stale_token_val:
+                    print("[IMMUNITY] ⚠️ ПОПЕРЕДЖЕННЯ: staleToken=True! Токен контрольної точки застарів після відновлення sequence.")
 
                 # 8. Пауза 6 секунд, щоб екран смерті #cs-dead та сервер повністю синхронізувалися
                 print("[BOT] Очікуємо синхронізацію результату із сервером (6 сек)...")
