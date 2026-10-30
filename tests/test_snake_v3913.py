@@ -28,7 +28,7 @@ def test_pct_function():
 
 
 def test_version():
-    assert BOT_VERSION in ["3.9.14", "3.9.15"]
+    assert BOT_VERSION in ["3.9.14", "3.9.15", "3.9.16"]
 
 
 def test_bot_py_invariants():
@@ -47,13 +47,11 @@ def test_bot_py_invariants():
     assert "isThreat ?" not in bot_src
     assert "if (absDelta >= 0.70)" in bot_src
     assert "(Math.abs(enemyRel) - 0.15) / 0.45" in bot_src
-    if BOT_VERSION == "3.9.14":
-        assert "if (dScore >= 1) shallowPenalty = 15.0;" in bot_src
-        assert "else if (headingDanger >= 3) shallowPenalty = 5.2;" in bot_src
-    else:
-        assert "function rolloutTrajectory" in bot_src
-        assert "shallowPenalty = 15.0;" in bot_src
-        assert "else if (headingDanger >= 3) shallowPenalty = 5.2;" in bot_src
+    assert "if (dScore >= 1) shallowPenalty = 15.0;" in bot_src
+    assert "else if (headingDanger >= 3) shallowPenalty = 5.2;" in bot_src
+    if BOT_VERSION == "3.9.16":
+        assert "getCloseClearance" in bot_src
+        assert "prevSideMinD" in bot_src
     assert "straightSafe" not in bot_src
     assert "staleToken" in bot_src
     assert "polyPts" in bot_src

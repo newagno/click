@@ -26,7 +26,7 @@ COOKIE_FILE = PROJECT_ROOT / "incrypted_cookies.json"
 GAME_URL = "https://incrypted.com/cryptosnake/"
 BASE_URL = "https://incrypted.com"
 DRY_RUN = os.getenv("DRY_RUN", "0").lower() in ("1", "true", "yes")
-BOT_VERSION = "3.9.15"
+BOT_VERSION = "3.9.16"
 BLACKBOX_DIR = Path("logs/blackbox")
 
 
@@ -1359,7 +1359,6 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
                                 var huntedEnemyId = null;
                                 var headHunterMode = false;
                                 var enemySnapList = [];
-                                var localThreats = [];
 
                                 for (var other of w.snakes.values()) {
                                     if (other.id === me.id || !other.alive) continue;
@@ -1390,11 +1389,10 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
                                             };
                                         }
 
-                                        var sDist = odist - meR - oR;
-                                        if (sDist < minSkinDist) {
-                                            minSkinDist = sDist;
-                                        }
                                         var skinDist = Math.max(12.0, odist - (meR + oR) * 0.85);
+                                        if (skinDist < minSkinDist) {
+                                            minSkinDist = skinDist;
+                                        }
 
                                         var segCos = ((ox - hx) / (odist || 1)) * headingX + ((oy - hy) / (odist || 1)) * headingY;
                                         if (segCos > 0.25 && odist < minFrontEnemyDist) {
@@ -1422,29 +1420,6 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
                                                 bodyForces.push([fx, fy, force]);
                                             }
                                         }
-                                    }
-
-                                    if (thisMinDist < 420.0) {
-                                        var epts = other.pts;
-                                        var ehx = epts[0], ehy = epts[1];
-                                        var evx = 0, evy = 0;
-                                        if (epts.length >= 4) {
-                                            var edx = ehx - epts[2], edy = ehy - epts[3];
-                                            var elen = Math.hypot(edx, edy);
-                                            if (elen > 0.001) { evx = edx / elen; evy = edy / elen; }
-                                        }
-                                        localThreats.push({
-                                            id: other.id,
-                                            r: oR,
-                                            mass: otherMass,
-                                            isLighter: (otherMass < meMass),
-                                            hx: ehx,
-                                            hy: ehy,
-                                            vx: evx,
-                                            vy: evy,
-                                            spd: (other.boosting ? 340.0 : 170.0),
-                                            pts: epts
-                                        });
                                     }
 
                                     if (bodyForces.length > 0) {
@@ -1498,9 +1473,8 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
 
                                 if (distFromCenter > safeRadius) {
                                     var wallForce = ((distFromCenter - safeRadius) / wallBuffer) * 20.0;
-                                    if (distFromCenter > arenaRadius - 160) {
-                                        var critFactor = 1.0 + ((distFromCenter - (arenaRadius - 160)) / 160.0) * 4.0;
-                                        wallForce *= critFactor;
+                                    if (distFromCenter > arenaRadius - 165) {
+                                        wallForce *= 2.4;
                                     }
                                     wallFx = -(hx / distFromCenter) * wallForce;
                                     wallFy = -(hy / distFromCenter) * wallForce;
@@ -1632,10 +1606,10 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
                                     var lockDanger = checkRaySafety(window.__evadeLockAngle);
                                     var lockEnemyClearance = Math.abs(Math.atan2(Math.sin(window.__evadeLockAngle - enemyBearing), Math.cos(window.__evadeLockAngle - enemyBearing)));
                                     var lockDeltaFromHeading = Math.abs(Math.atan2(Math.sin(window.__evadeLockAngle - currentHeading), Math.cos(window.__evadeLockAngle - currentHeading)));
-                                    // Скидаємо замок миттєво, якщо ворог критично близько (<65px по оболонках) і кут замка небезпечний або слабкий
-                                    if (minSkinDist < 65 && (lockDanger > 0 || lockEnemyClearance < 0.95 || (lockDeltaFromHeading < 0.45 && minFrontEnemyDist < 150))) {
+                                    // Скидаємо замок миттєво, якщо ворог ближче 130px і кут замка небезпечний або занадто слабкий (<25°)
+                                    if (minEnemyDist < 130 && (lockDanger > 0 || lockEnemyClearance < 0.95 || (lockDeltaFromHeading < 0.45 && minFrontEnemyDist < 150))) {
                                         window.__evadeLockUntil = 0;
-                                    } else if (lockDanger <= 1 && (minSkinDist >= 110 || lockEnemyClearance >= 0.85)) {
+                                    } else if (lockDanger <= 1 && (minEnemyDist >= 190 || lockEnemyClearance >= 0.85)) {
                                         targetAngle = window.__evadeLockAngle;
                                     }
                                 }
@@ -1648,91 +1622,38 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
                                 var closeEmergency = (minSkinDist < 45 && raycastDanger >= 1);
                                 var candDebug = {};
 
-                                // Arc-Rollout TTC Planner (v3.9.15)
-                                var V_me = (window.__actualBoost || me.boosting) ? 340.0 : 170.0;
-                                var omega_me = 5.6 / (1.0 + (meR - 12.0) / 34.0);
-
-                                function rolloutTrajectory(cmdAngle) {
-                                    var tau = 0.075;
-                                    var rx = hx + Math.cos(currentHeading) * V_me * tau;
-                                    var ry = hy + Math.sin(currentHeading) * V_me * tau;
-                                    var rth = currentHeading;
-                                    var minClr = 999.0;
-                                    var dtStep = 0.06;
-                                    var maxStepTurn = omega_me * dtStep;
-                                    var arenaLimit = arenaRadius - meR - 14.0;
-                                    var arenaLimitSq = arenaLimit * arenaLimit;
-
-                                    for (var step = 1; step <= 14; step++) {
-                                        var t = tau + step * dtStep;
-                                        var diff = Math.atan2(Math.sin(cmdAngle - rth), Math.cos(cmdAngle - rth));
-                                        rth += Math.max(-maxStepTurn, Math.min(maxStepTurn, diff));
-                                        rx += Math.cos(rth) * V_me * dtStep;
-                                        ry += Math.sin(rth) * V_me * dtStep;
-
-                                        var distCenterSq = rx * rx + ry * ry;
-                                        if (distCenterSq >= arenaLimitSq) {
-                                            var cWall = arenaLimit - Math.sqrt(distCenterSq);
-                                            return { ttc: t, minClr: cWall, hitWall: true };
-                                        }
-                                        var cWallStep = arenaLimit - Math.sqrt(distCenterSq);
-                                        if (cWallStep < minClr) minClr = cWallStep;
-
-                                        for (var i = 0; i < localThreats.length; i++) {
-                                            var e = localThreats[i];
-                                            var hitR = 0.62 * meR + 0.90 * e.r + 4.0;
-                                            var hitRSq = hitR * hitR;
-
-                                            if (!e.isLighter) {
-                                                var ehx_t = e.hx + e.vx * e.spd * t;
-                                                var ehy_t = e.hy + e.vy * e.spd * t;
-                                                var headHitR = hitR + 2.0;
-                                                var dHeadSq = (rx - ehx_t) * (rx - ehx_t) + (ry - ehy_t) * (ry - ehy_t);
-                                                if (dHeadSq <= headHitR * headHitR) {
-                                                    var clrHead = Math.sqrt(dHeadSq) - headHitR;
-                                                    return { ttc: t, minClr: clrHead, hitWall: false };
-                                                }
-                                                var dHead = Math.sqrt(dHeadSq) - headHitR;
-                                                if (dHead < minClr) minClr = dHead;
-
-                                                var enx_t = e.hx + e.vx * e.spd * (t * 0.5);
-                                                var eny_t = e.hy + e.vy * e.spd * (t * 0.5);
-                                                var dNeckSq = (rx - enx_t) * (rx - enx_t) + (ry - eny_t) * (ry - eny_t);
-                                                if (dNeckSq <= headHitR * headHitR) {
-                                                    var clrNeck = Math.sqrt(dNeckSq) - headHitR;
-                                                    return { ttc: t, minClr: clrNeck, hitWall: false };
-                                                }
-                                            }
-
-                                            var tailSkip = 2 * Math.floor((e.spd * t) / (0.48 * e.r));
-                                            var maxSeg = Math.max(0, e.pts.length - tailSkip);
-                                            var startSeg = e.isLighter ? 4 : 0;
-
-                                            for (var p = startSeg; p < maxSeg; p += (p < 16 ? 2 : 4)) {
-                                                var sx = e.pts[p], sy = e.pts[p + 1];
-                                                var dx = rx - sx, dy = ry - sy;
-                                                var dSq = dx * dx + dy * dy;
-                                                if (dSq <= hitRSq) {
-                                                    var clr = Math.sqrt(dSq) - hitR;
-                                                    return { ttc: t, minClr: clr, hitWall: false };
-                                                }
-                                                if (dSq < (hitR + 45.0) * (hitR + 45.0)) {
-                                                    var dSeg = Math.sqrt(dSq) - hitR;
-                                                    if (dSeg < minClr) minClr = dSeg;
-                                                }
+                                var getCloseClearance = function(angle) {
+                                    var minClr = 120.0;
+                                    var probes = [48.0, 92.0];
+                                    for (var pi = 0; pi < 2; pi++) {
+                                        var d = probes[pi];
+                                        var px = hx + Math.cos(angle) * d;
+                                        var py = hy + Math.sin(angle) * d;
+                                        var wClr = (arenaRadius - meR) - Math.hypot(px, py);
+                                        if (wClr < minClr) minClr = wClr;
+                                        for (var other of w.snakes.values()) {
+                                            if (other.id === me.id || !other.alive || other.guild === myGuild) continue;
+                                            if (!other.pts || other.pts.length < 2) continue;
+                                            var oMass = other.mass || 0;
+                                            var oR = other.r || (10 + Math.min(26, 0.9 * Math.sqrt(oMass)));
+                                            var hitR = 0.62 * meR + 0.90 * oR;
+                                            var startP = (oMass < meMass && other.pts.length > 8) ? 4 : 0;
+                                            var stepP = other.pts.length > 40 ? 4 : 2;
+                                            for (var p = startP; p < other.pts.length; p += stepP) {
+                                                var c = Math.hypot(other.pts[p] - px, other.pts[p + 1] - py) - hitR;
+                                                if (c < minClr) minClr = c;
                                             }
                                         }
                                     }
+                                    return minClr;
+                                };
 
-                                    return { ttc: 1.0, minClr: minClr, hitWall: false };
-                                }
-
-                                // Hard Evade v3.9.15: D1 clamp-before-eval, D3 skin-to-skin, D4 selective shallow, D5 sideFactor + Arc-Rollout TTC
-                                if (primaryDanger >= 2 || headingDanger >= 2 || closeEmergency || minSkinDist < 95 || distFromCenter > (safeRadius - 60)) {
+                                // Hard Evade v3.9.14: D1 clamp-before-eval, D3 skin-to-skin, D4 selective shallow, D5 sideFactor
+                                if (primaryDanger >= 2 || headingDanger >= 3 || closeEmergency) {
                                     var maxTurnRad = 0.78;
-                                    if (raycastDanger >= 4 || closeEmergency || minSkinDist < 40) {
-                                        maxTurnRad = (minSkinDist < 25 || minEnemyDist < 35) ? 1.45 : ((meMass > 800) ? 1.15 : 1.35);
-                                    } else if (raycastDanger === 3 || minSkinDist < 70) {
+                                    if (raycastDanger >= 4 || closeEmergency) {
+                                        maxTurnRad = (minSkinDist < 52 || minEnemyDist < 52) ? 1.45 : ((meMass > 800) ? 1.15 : 1.35);
+                                    } else if (raycastDanger === 3) {
                                         maxTurnRad = (meMass > 800) ? 1.08 : 1.15;
                                     }
                                     var rawCandidates = [0, 0.28, -0.28, 0.55, -0.55, 0.82, -0.82, 1.12, -1.12, 1.45, -1.45, 1.75, -1.75];
@@ -1744,12 +1665,23 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
                                     }
                                     var dangerWeights = [0.0, 4.2, 16.0, 38.0, 85.0];
                                     var minCost = 999999;
-                                    var bestChosenDelta = 0.0;
                                     var safestAngle = targetAngle;
                                     var rawPrevSign = (window.__lastEvadeTime && (nowMs - window.__lastEvadeTime < 1500)) ? (window.__lastEvadeSign || 0) : 0;
                                     var prevSign = (rawPrevSign !== 0 && (Math.abs(enemyRel) < 0.30 || Math.sign(enemyRel) !== rawPrevSign)) ? rawPrevSign : 0;
-                                    var needStrongEvade = (minSkinDist < 90 || headingDanger >= 2 || raycastDanger >= 3 || closeEmergency);
-
+                                    if (prevSign !== 0) {
+                                        var prevSideMinD = 4;
+                                        for (var pd of candidateDeltas) {
+                                            if (pd !== 0 && Math.sign(pd) === prevSign) {
+                                                var pds = checkRaySafety(currentHeading + pd);
+                                                if (pds < prevSideMinD) prevSideMinD = pds;
+                                            }
+                                        }
+                                        // Якщо весь бік prevSign заблокований впритул (dScore === 4), дозволяємо розворот у протилежний бік без штрафу flipPenalty!
+                                        if (prevSideMinD >= 4) {
+                                            prevSign = 0;
+                                        }
+                                    }
+                                    var needStrongEvade = (minEnemyDist < 160 || headingDanger >= 2 || raycastDanger >= 3 || closeEmergency);
                                     for (var delta of candidateDeltas) {
                                         var testAngle = currentHeading + delta;
                                         var dScore = checkRaySafety(testAngle);
@@ -1763,18 +1695,6 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
                                         }
                                         candDebug[Math.round(delta * 180 / Math.PI)] = dScore;
                                         var dangerCost = dangerWeights[dScore] || 0.0;
-
-                                        // Arc-Rollout TTC penalty / reward
-                                        var roll = rolloutTrajectory(testAngle);
-                                        var rollPenalty = 0.0;
-                                        if (roll.hitWall) {
-                                            rollPenalty = 180.0 + (1.0 - roll.ttc) * 150.0;
-                                        } else if (roll.ttc < 0.95 || roll.minClr < 22.0) {
-                                            rollPenalty = (1.0 - roll.ttc) * 120.0 + Math.max(0.0, 22.0 - roll.minClr) * 1.8;
-                                        } else {
-                                            rollPenalty = -Math.min(60.0, roll.minClr) * 0.12;
-                                        }
-
                                         var angleDiff = Math.abs(Math.atan2(Math.sin(testAngle - targetAngle), Math.cos(testAngle - targetAngle)));
                                         var enemyClearance = Math.abs(Math.atan2(Math.sin(testAngle - enemyBearing), Math.cos(testAngle - enemyBearing)));
                                         var towardEnemyPen = (minSkinDist < 150 && enemyClearance < 1.35) ? ((1.35 - enemyClearance) * 4.2) : 0.0;
@@ -1782,37 +1702,37 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
                                             var sideFactor = Math.max(0.0, Math.min(1.0, (Math.abs(enemyRel) - 0.15) / 0.45)) * Math.max(0.0, Math.min(1.0, (2.4 - Math.abs(enemyRel)) / 0.6));
                                             towardEnemyPen += 16.5 * sideFactor * Math.min(1.0, absDelta / 0.55);
                                         }
-
                                         // Захист від фліпу: при ворогах <90px або lv.3+ штраф 19.0
                                         var flipPenalty = (prevSign !== 0 && delta !== 0 && Math.sign(delta) !== prevSign) ? ((minSkinDist < 90 || raycastDanger >= 3) ? 19.0 : 5.5) : 0.0;
-
                                         // D4: selective shallow penalty (15.0 / 5.2)
                                         var shallowPenalty = 0.0;
                                         if (needStrongEvade && absDelta < 0.45) {
-                                            if (dScore >= 1 || roll.ttc < 0.95) shallowPenalty = 15.0;
+                                            if (dScore >= 1) shallowPenalty = 15.0;
                                             else if (headingDanger >= 3) shallowPenalty = 5.2;
                                         }
-
+                                        var closeClearancePen = (dScore >= 3) ? Math.max(0.0, (55.0 - getCloseClearance(testAngle)) * 0.35) : 0.0;
                                         var trapPenalty = (primaryDanger >= 3 && angleDiff < 0.70) ? 5.0 : ((primaryDanger === 2 && angleDiff < 0.45) ? 2.5 : 0.0);
                                         var outCos = (distFromCenter > safeRadius - 120) ? ((hx * Math.cos(testAngle) + hy * Math.sin(testAngle)) / (distFromCenter || 1)) : -1.0;
-                                        var wallPenalty = (outCos > 0) ? (7.5 * outCos) : 0.0;
-                                        var goalWeight = (closeEmergency || raycastDanger >= 3 || minSkinDist < 90) ? 0.15 : 0.75;
-
-                                        var cost = dangerCost + rollPenalty + towardEnemyPen + shallowPenalty + trapPenalty + flipPenalty + goalWeight * angleDiff + 0.22 * absDelta + wallPenalty;
+                                        var wallPenalty = (outCos > 0) ? (3.8 * outCos) : 0.0;
+                                        if (distFromCenter > arenaRadius - 185 && outCos > -0.20) {
+                                            var borderUrgency = (distFromCenter - (arenaRadius - 185)) / 185.0;
+                                            wallPenalty += (outCos + 0.20) * (22.0 + 35.0 * borderUrgency);
+                                        }
+                                        var goalWeight = (closeEmergency || raycastDanger >= 3 || minEnemyDist < 140) ? 0.15 : 0.75;
+                                        var cost = dangerCost + closeClearancePen + towardEnemyPen + shallowPenalty + trapPenalty + flipPenalty + goalWeight * angleDiff + 0.22 * absDelta + wallPenalty;
                                         if (cost < minCost) {
                                             minCost = cost;
-                                            bestChosenDelta = delta;
                                             safestAngle = testAngle;
                                         }
                                     }
-
-                                    safestAngle = currentHeading + bestChosenDelta;
-                                    var clampedDiff = bestChosenDelta;
+                                    var rawDiff = Math.atan2(Math.sin(safestAngle - currentHeading), Math.cos(safestAngle - currentHeading));
+                                    var clampedDiff = Math.max(-maxTurnRad, Math.min(maxTurnRad, rawDiff));
+                                    safestAngle = currentHeading + clampedDiff;
                                     if (Math.abs(clampedDiff) >= 0.09) {
                                         raycastPanicked = true;
                                         raycastDeltaDeg = Math.round(clampedDiff * 180 / Math.PI);
                                         window.__evadeLockAngle = safestAngle;
-                                        window.__evadeLockUntil = nowMs + ((minSkinDist < 90) ? 320 : 480);
+                                        window.__evadeLockUntil = nowMs + ((minEnemyDist < 140) ? 320 : 480);
                                         window.__lastEvadeSign = Math.sign(clampedDiff);
                                         window.__lastEvadeTime = nowMs;
                                     }
