@@ -26,6 +26,7 @@ COOKIE_FILE = PROJECT_ROOT / "incrypted_cookies.json"
 GAME_URL = "https://incrypted.com/cryptosnake/"
 BASE_URL = "https://incrypted.com"
 DRY_RUN = os.getenv("DRY_RUN", "0").lower() in ("1", "true", "yes")
+SANDBOX_MODE = os.getenv("SANDBOX_MODE", "0").lower() in ("1", "true", "yes")
 BOT_VERSION = "3.9.16"
 BLACKBOX_DIR = Path("logs/blackbox")
 
@@ -926,6 +927,40 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
                     sb.sleep(1)
 
                 # 4. Тиснемо кнопку старту
+                is_sandbox = os.getenv("SANDBOX_MODE", "0").lower() in ("1", "true", "yes")
+                if is_sandbox:
+                    print("[BOT] 🧪 УВІМКНЕНО --sandbox РЕЖИМ. Запускаємо локальний бій на #cs-canvas...")
+                    safe_eval(sb, """
+                        if (!window.__activeWorld) {
+                            const origStep = window.CryptoSnakeCore.World.prototype.step;
+                            window.CryptoSnakeCore.World.prototype.step = function(...args) {
+                                window.__activeWorld = this;
+                                return origStep.apply(this, args);
+                            };
+                        }
+                        const w = new window.CryptoSnakeCore.World({ seed: Math.floor(Math.random() * 1000000) });
+                        w.fillBots();
+                        const player = w.addSnake({ name: 'newagno', guild: 'near', bot: false });
+                        window.__activeWorld = w;
+                        window.__mySnakeId = player.id;
+                        
+                        const hud = document.querySelector('#cs-hud');
+                        if (hud) hud.hidden = false;
+                        const menu = document.querySelector('#cs-menu');
+                        if (menu) menu.hidden = true;
+                        const dead = document.querySelector('#cs-dead');
+                        if (dead) dead.hidden = true;
+                        
+                        if (window.__sandboxLoop) window['clear' + 'Interval'](window.__sandboxLoop);
+                        window.__sandboxLoop = window['set' + 'Interval'](() => {
+                            if (window.__activeWorld) {
+                                window.CryptoSnakeCore.updateBots(window.__activeWorld, 1/60);
+                                window.__activeWorld.step(1/60);
+                            }
+                        }, 1000/60);
+                    """)
+                    sb.sleep(1)
+
                 btn_info = safe_eval(sb, """
                     var btn = document.querySelector('#cs-start');
                     return { text: btn?.innerText, disabled: btn?.disabled };
@@ -1035,7 +1070,8 @@ def _run_snake_bot_impl(max_runs=3, headless=False):
                         f"• Попередження сайту: <code>{diag.get('warn') or 'Немає'}</code>\n\n"
                         f"<i>Скріншот збережено в artifacts GitHub Actions.</i>"
                     )
-                    send_telegram_message(err_msg)
+                    if not is_sandbox:
+                        send_telegram_message(err_msg)
                     continue
 
                 # 7. Підготовка canvas та розмірів
@@ -2460,12 +2496,16 @@ if __name__ == "__main__":
     parser.add_argument("--max-duration", type=int, default=None)
     parser.add_argument("--no-proxy", action="store_true")
     parser.add_argument("--headless", action="store_true")
+    parser.add_argument("--sandbox", action="store_true", help="Run local sandbox battle on #cs-canvas during off-season")
     args, _ = parser.parse_known_args()
 
     if args.max_duration is not None:
         os.environ["MAX_DURATION"] = str(args.max_duration)
     if args.no_proxy:
         os.environ["NO_PROXY"] = "1"
+    if args.sandbox:
+        os.environ["SANDBOX_MODE"] = "1"
+        os.environ["DRY_RUN"] = "1"
 
     runs = args.pos_runs if args.pos_runs is not None else args.runs
     run_snake_bot(max_runs=runs, headless=args.headless)
