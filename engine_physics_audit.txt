@@ -1,0 +1,247 @@
+# CryptoSnake Engine Physics & Protocol Audit
+# Generated from exact reverse-engineering of cryptosnake.min.js and engine dumps
+
+================================================================================
+A. ТАБЛИЦЯ КОНСТАНТ ФІЗИКИ ТА РУШІЯ
+================================================================================
+
+| Параметр | Точне значення / Формула | Де знайдено в коді (cryptosnake.min.js) |
+|---|---|---|
+| Радіус арени | 2000 px | DEFAULTS.radius = 0x7d0 (2000) |
+| Базова швидкість голови | 170 px/s | DEFAULTS.baseSpeed = 0xaa (170) |
+| Швидкість при boost | 340 px/s | DEFAULTS.boostSpeed = 0x154 (340) |
+| Вартість boost | 7 mass/s (скидає 1 їжу кожні 1.6 маси) | DEFAULTS.boostCost = 0x7, dropAcc >= 1.6 |
+| Мін. маса для boost | 14 mass | DEFAULTS.minBoostMass = 0xe (14) |
+| Формула decay (гравець) | mass -= (mass - 400) * 0.01 * dt (при mass > 400) | DEFAULTS.decayFrom = 400, decayRate = 0.01 |
+| Формула decay (боти) | mass -= (mass - 220) * 0.06 * dt (при mass > 220) | DEFAULTS.botDecayFrom = 220, botDecayRate = 0.06 |
+| Радіус змії r(mass) | 10 + Math.min(26, 0.9 * Math.sqrt(Math.max(0, mass))) | function _4330464(mass), діапазон r: [10..36] px |
+| Кількість точок тіла | Math.min(320, Math.floor(8 + 0.24 * mass)) | function _3177279(mass), точок: [8..320] (x2 coords) |
+| Крок між сегментами | 0.48 * r | World.prototype.step (const dist = 0.48 * snake.r) |
+| Модель повороту | Обмежений кутовою швидкістю omega(r) rad/s | function _2583989(r) = 5.6 / (1 + (r - 12) / 34) |
+| Кутова швидкість omega(r) | r=10: 5.95 rad/s; r=28: 3.81 rad/s; r=36: 3.28 rad/s | angle += clamp(diff, -omega*dt, omega*dt) |
+| Частота/крок симуляції (dt) | dt з requestAnimationFrame, clamp(dt, 0, 0.1) | World.step(dt), render loop |
+| Кількість ботів на арені | 32 боти одночасно | DEFAULTS.bots = 0x20 (32) |
+| Стартова маса ботів | 10 mass (великі боти: 180 mass, макс 2) | DEFAULTS.startMass=10, maxBigBots=2, bigBotMass=180 |
+| Респавн ботів | Випадкова затримка 1.5 - 4.0 сек | DEFAULTS.botRespawn = [1.5, 4.0] |
+| Щит спавну (імунітет) | 2.5 секунди після народження | DEFAULTS.spawnShield = 2.5 |
+| Колізія зі стіною | Миттєва смерть при hx^2 + hy^2 > radius^2 | cause: 'border', killer: null |
+| Колізія голова->тіло | Той, чия голова врізалась у тіло, гине | cause: 'snake', killer: власник тіла |
+| Колізія голова->голова | Змійка з меншою масою гине (segIdx <= 2) | if (other.mass < snake.mass) other dies; else snake dies |
+| Нагорода за вбивство (kill) | +1 kill, +15% від монет жертви вбивці | DEFAULTS.killBounty = 0.15 (15%) |
+| Дроп маси при смерті | 75% маси жертви перетворюється на дроп їжі | DEFAULTS.deathDropShare = 0.75 |
+
+================================================================================
+B. ДОСЛІВНІ УРИВКИ КОДУ З РУШІЯ
+================================================================================
+
+--------------------------------------------------------------------------------
+B.1) World.prototype.step — Оновлення кута, швидкості та сегментів змії
+--------------------------------------------------------------------------------
+```javascript
+// World.prototype.step (cryptosnake.min.js)
+for (const snake of aliveSnakes) {
+    const maxTurn = (5.6 / (1 + (snake.r - 12) / 34)) * dt;
+    const diff = normalizeAngle(snake.target - snake.angle);
+    snake.angle += diff > maxTurn ? maxTurn : diff < -maxTurn ? -maxTurn : diff;
+    snake.boosting = snake.boost && snake.mass > cfg.minBoostMass;
+    const dist = (snake.boosting ? cfg.boostSpeed : cfg.baseSpeed) * dt;
+    const pts = snake.pts;
+    pts[0] += Math.cos(snake.angle) * dist;
+    pts[1] += Math.sin(snake.angle) * dist;
+    const segDist = 0.48 * snake.r, segDistSq = segDist * segDist;
+    for (let i = 2; i < pts.length; i += 2) {
+        const dx = pts[i - 2] - pts[i], dy = pts[i - 1] - pts[i + 1];
+        const d2 = dx * dx + dy * dy;
+        if (d2 > segDistSq) {
+            const d = Math.sqrt(d2), factor = (d - segDist) / d;
+            pts[i] += dx * factor; pts[i + 1] += dy * factor;
+        }
+    }
+    if (snake.boosting) {
+        const cost = cfg.boostCost * dt;
+        snake.mass -= cost; snake.dropAcc += cost;
+        if (snake.dropAcc >= 1.6) {
+            snake.dropAcc -= 1.6;
+            this.spawnFood(pts[pts.length - 2] + rand(-4, 4), pts[pts.length - 1] + rand(-4, 4), 1, snake.guild, true);
+        }
+    }
+    const decayFrom = snake.bot ? cfg.botDecayFrom : cfg.decayFrom;
+    const decayRate = snake.bot ? cfg.botDecayRate : cfg.decayRate;
+    if (snake.mass > decayFrom) snake.mass -= (snake.mass - decayFrom) * decayRate * dt;
+    snake.shield = this.time - snake.born < cfg.spawnShield;
+    snake.r = 10 + Math.min(26, 0.9 * Math.sqrt(Math.max(0, snake.mass)));
+    const targetPtsLen = 2 * Math.min(320, Math.floor(8 + 0.24 * snake.mass));
+    while (pts.length < targetPtsLen) pts.push(pts[pts.length - 2], pts[pts.length - 1]);
+    if (pts.length > targetPtsLen) pts.length = targetPtsLen;
+}
+```
+
+--------------------------------------------------------------------------------
+B.2) Колізії та смерть змійок (Стіна, Head->Body, Head->Head, Нагорода)
+--------------------------------------------------------------------------------
+```javascript
+// World.prototype.step: collisions & death handling (cryptosnake.min.js)
+const deaths = [];
+for (const snake of aliveSnakes) {
+    const hx = snake.pts[0], hy = snake.pts[1];
+    // 1. Стіна арени: миттєва смерть (НЕ кламп!)
+    if (hx * hx + hy * hy > arenaRadius * arenaRadius) {
+        deaths.push([snake, null]);
+        continue;
+    }
+    if (snake.shield) continue;
+    const checkRadius = 0.62 * snake.r;
+    let killer = null;
+    segGrid.query(hx, hy, checkRadius + 40, (otherSnake, segIdx) => {
+        if (otherSnake === snake || otherSnake.shield) return;
+        if (!cfg.friendlyFire && otherSnake.guild === snake.guild) return;
+        const dx = otherSnake.pts[segIdx] - hx, dy = otherSnake.pts[segIdx + 1] - hy;
+        const hitDist = checkRadius + 0.9 * otherSnake.r;
+        if (dx * dx + dy * dy >= hitDist * hitDist) return;
+        // Head-to-Head: якщо зіткнення з головою іншого (segIdx <= 2) і маса того менша, інший гине
+        if (segIdx <= 2 && otherSnake.mass < snake.mass) return;
+        killer = otherSnake;
+        return false; // зупинка пошуку
+    });
+    if (killer) deaths.push([snake, killer]);
+}
+for (const [victim, killer] of deaths) {
+    if (!victim.alive) continue;
+    victim.alive = false;
+    this._dropBody(victim); // 75% маси розпадається на їжу
+    let bounty = 0;
+    if (killer && killer.alive) {
+        killer.kills++;
+        bounty = Math.round(victim.coins * cfg.killBounty); // 15% монет
+        killer.coins += bounty; killer.mass += bounty;
+        if (killer.mass > killer.maxMass) killer.maxMass = killer.mass;
+    }
+    this.snakes.delete(victim.id);
+    this.events.push({
+        type: 'death', victim: this._summary(victim),
+        x: Math.round(victim.pts[0]), y: Math.round(victim.pts[1]), r: Math.round(victim.r),
+        killer: killer ? { id: killer.id, name: killer.name, guild: killer.guild, bot: killer.bot } : null,
+        cause: killer ? 'snake' : 'border', bounty: bounty
+    });
+    if (victim.bot) this.respawns.push(this.time + rand(cfg.botRespawn[0], cfg.botRespawn[1]));
+}
+```
+
+--------------------------------------------------------------------------------
+B.3) AI ботів (updateBots): стани aggro/spin/cruise, перехоплення цілі
+--------------------------------------------------------------------------------
+```javascript
+// updateBots (cryptosnake.min.js)
+for (const bot of world.snakes.values()) {
+    if (!bot.bot || !bot.alive) continue;
+    const ai = bot.ai || (bot.ai = {
+        think: 0.2 * Math.random(), wander: bot.angle,
+        aggro: Math.random() < 0.35, spin: 0, lastA: bot.angle, cruise: 0
+    });
+    ai.spin = ai.spin * Math.exp(-dt / 2) + normalizeAngle(bot.angle - ai.lastA);
+    ai.lastA = bot.angle;
+    // Стан cruise: якщо бот закрутився (spin > 1.4 * PI), летить прямо 0.8-1.4с
+    if (Math.abs(ai.spin) > 1.4 * Math.PI && ai.cruise <= 0) {
+        ai.cruise = 0.8 + 0.6 * Math.random(); ai.wander = bot.angle; ai.spin = 0;
+    }
+    if (ai.cruise > 0) ai.cruise -= dt;
+    ai.think -= dt; if (ai.think > 0) continue;
+    ai.think = 0.09 + 0.08 * Math.random(); // мислення кожні ~90-170 мс
+
+    let targetAngle = ai.wander, wantBoost = false;
+    // Стан aggro: вибір здобичі (маса жертви < 0.8 від маси бота)
+    if (ai.aggro && bot.mass > 60 && ai.cruise <= 0) {
+        let bestTarget = null, minDistSq = 144400; // радіус пошуку 380 px
+        for (const target of world.snakes.values()) {
+            if (target === bot || !target.alive || target.mass > 0.8 * bot.mass) continue;
+            const dx = target.pts[0] - bot.pts[0], dy = target.pts[1] - bot.pts[1];
+            const d2 = dx * dx + dy * dy;
+            if (d2 < minDistSq) { minDistSq = d2; bestTarget = target; }
+        }
+        if (bestTarget) {
+            // Перехоплення з упередженням (LEAD): 60 + 3 * target.r вперед по курсу жертви!
+            const leadDist = 60 + 3 * bestTarget.r;
+            const tx = bestTarget.pts[0] + Math.cos(bestTarget.angle) * leadDist;
+            const ty = bestTarget.pts[1] + Math.sin(bestTarget.angle) * leadDist;
+            targetAngle = Math.atan2(ty - bot.pts[1], tx - bot.pts[0]);
+            wantBoost = Math.sqrt(minDistSq) < 200 && bot.mass > cfg.minBoostMass + 40 && Math.random() < 0.35;
+        }
+    }
+    // Відштовхування від стіни арени при наближенні до краю (botEdge = 0.88 * radius)
+    const distFromCenter = Math.sqrt(bot.pts[0]**2 + bot.pts[1]**2);
+    if (distFromCenter > radius * cfg.botEdge) {
+        const edgeWeight = Math.min(1, (distFromCenter - radius * cfg.botEdge) / (0.1 * radius));
+        targetAngle += normalizeAngle(Math.atan2(-bot.pts[1], -bot.pts[0]) - targetAngle) * edgeWeight;
+    }
+    // Оцінка променів кандидатів та вибір найбезпечнішого
+    bot.target = bestCandidateAngle;
+    bot.boost = wantBoost && (candidateDanger === 0);
+}
+```
+
+--------------------------------------------------------------------------------
+B.4) CryptoSnakeMotion — Валідація isTrusted та HMAC підпис motionSignature
+--------------------------------------------------------------------------------
+```javascript
+// CryptoSnakeMotion & CryptoSnakeSignMotion (cryptosnake.min.js)
+// 1. Усі обробники подій клавіатури, миші та тачу перевіряють isTrusted === true:
+onInput(e, type) {
+    if (!this.running || true !== e.isTrusted) return; // Untrusted події ігноруються!
+    this.update();
+    if (type === 'key' && !['left', 'right', 'boost'].includes(keyName)) return;
+    // CDP Input.dispatchKeyEvent генерує isTrusted: true, synthetic Event(isTrusted=false) відхиляється
+}
+
+// 2. Формування HMAC-SHA256 підпису стану руху (CryptoSnakeSignMotion):
+window.CryptoSnakeSignMotion = function(action, payload) {
+    const motion = payload.motion;
+    const fields = [
+        motion.v, action, payload.run, payload.seq, payload.coins, payload.time,
+        payload.kills, payload.mass, motion.mouse, motion.touch, motion.keys,
+        motion.buttons, motion.active, motion.elapsed, motion.last,
+        motion.turns, motion.lastTurn, motion.idle
+    ];
+    if (motion.v === 3) {
+        for (const k of extendedKeys) fields.push(motion[k]);
+        fields.push(motion.samples);
+    }
+    // Підпис HMAC обчислюється ключем попереднього валідного чекпоінта (payload.checkpoint)
+    return window.sha256.hmac(payload.checkpoint, JSON.stringify(fields));
+};
+```
+
+--------------------------------------------------------------------------------
+B.5) CryptoSnakeVerifiedRun — Завершення сесії (finish) та чекпоінти
+--------------------------------------------------------------------------------
+```javascript
+// CryptoSnakeVerifiedRun (cryptosnake.min.js)
+// Завершення сесії finish() викликається ТІЛЬКИ автоматично при смерті змійки:
+world.on('event', (ev) => {
+    if (ev.type === 'death' && ev.victim.id === playerSnakeId) {
+        verifiedRun.finish(world._summary(playerSnake));
+    }
+});
+// Кнопка чи метод добровільного виклику finish() під час живого руху ВІДСУТНІ в клієнті.
+// Єдиний штатний спосіб завершити забіг — смерть змійки (наприклад, маневр у стіну арени).
+
+// Поля payload чекпоінта / finish:
+async send(action, metrics, motionSnapshot = this.motion.snapshot()) {
+    const payload = Object.assign(this.metrics(metrics), {
+        run: this.run,                      // ID сесії
+        seq: this.seq + 1,                  // Порядковий номер чека
+        checkpoint: this.code,              // Хеш попереднього чека
+        motion: motionSnapshot              // Телеметрія руху з CDP
+    });
+    payload.motionSignature = window.CryptoSnakeSignMotion(action, payload);
+    if (action === 'finish') payload.nick = metrics.nick;
+    const res = await this.request(action, payload);
+    if (action === 'checkpoint') {
+        if (res.seq !== payload.seq || !/^[a-f0-9]{64}$/.test(res.checkpoint || ''))
+            throw new Error('bad_checkpoint_response');
+        this.seq = res.seq;
+        this.code = res.checkpoint;
+    }
+    return res;
+}
+```
+

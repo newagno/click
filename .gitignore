@@ -33,3 +33,4 @@ snake_*.png
 snake_recon_report.json
 cryptosnake*
 src/snake/.env
+logs/blackbox/
