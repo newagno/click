@@ -17,18 +17,30 @@ const path = require('path');
 const { performance } = require('perf_hooks');
 const { Worker, isMainThread, parentPort, workerData } = require('worker_threads');
 const { World, updateBots } = require('./engine.js');
-const { createRadarController } = require('./radar_v3914.js');
+const radarV3914 = require('./radar_v3914.js');
+const radarSprint = require('./radar_sprint.js');
+
+function getRadarFactory(radarName) {
+    if (radarName === 'sprint') return radarSprint.createRadarController;
+    if (radarName === 'v3916') return radarV3914.createRadarController;
+    throw new Error(`Unknown radar controller: '${radarName}'. Expected 'v3916' or 'sprint'.`);
+}
+
+function getRadarLabel(radarName) {
+    return radarName === 'sprint' ? 'Sprint Radar (Season 2)' : 'v3.9.16 Radar';
+}
 
 // ═══════════════════════════════════════════════════════════════════
 // WORKER THREAD LOGIC
 // ═══════════════════════════════════════════════════════════════════
 if (!isMainThread) {
-    const { attempt, seed, maxTime, latency, inputInterval = 60 } = workerData;
+    const { attempt, seed, maxTime, latency, inputInterval = 60, radar: radarName = 'v3916' } = workerData;
     const dt = 1 / 60;
 
     const world = new World({ seed });
     world.fillBots();
     const player = world.addSnake({ name: 'Player', guild: 'near', bot: false });
+    const createRadarController = getRadarFactory(radarName);
     const radar = createRadarController({ world, playerSnake: player, latencyMs: latency, radarIntervalMs: inputInterval });
 
     let massSum = 0;
@@ -91,6 +103,7 @@ function parseArgs(argv) {
         maxTime: 3600,
         latency: 80,
         inputInterval: 60,
+        radar: 'v3916',
         sprint: false,
         seed: 42,
         workers: defaultWorkers,
@@ -117,6 +130,10 @@ function parseArgs(argv) {
                 args.inputInterval = parsed;
                 hasInputInterval = true;
             }
+        } else if (arg === '--radar' && i + 1 < argv.length) {
+            const radarName = argv[++i];
+            getRadarFactory(radarName); // validate immediately
+            args.radar = radarName;
         } else if (arg === '--sprint') {
             args.sprint = true;
         } else if (arg === '--seed' && i + 1 < argv.length) {
@@ -175,11 +192,12 @@ function calculatePoissonCI(deaths, exposureTime) {
     };
 }
 
-function runSingleSimulationSync({ attempt, seed, maxTime, latency, inputInterval = 60 }) {
+function runSingleSimulationSync({ attempt, seed, maxTime, latency, inputInterval = 60, radar: radarName = 'v3916' }) {
     const dt = 1 / 60;
     const world = new World({ seed });
     world.fillBots();
     const player = world.addSnake({ name: 'Player', guild: 'near', bot: false });
+    const createRadarController = getRadarFactory(radarName);
     const radar = createRadarController({ world, playerSnake: player, latencyMs: latency, radarIntervalMs: inputInterval });
 
     let massSum = 0;
@@ -236,7 +254,7 @@ function runBenchmark() {
     fs.mkdirSync(blackboxDir, { recursive: true });
 
     console.log('='.repeat(80));
-    console.log(`CryptoSnake Offline Simulation Benchmark (v3.9.16 Radar)`);
+    console.log(`CryptoSnake Offline Simulation Benchmark (${getRadarLabel(opts.radar)})`);
     console.log(`Mode        : ${opts.sprint ? 'Sprint 600s' : 'Standard'}`);
     console.log(`Target Runs : ${opts.runs} valid runs (excluding spawn deaths < 45s)`);
     console.log(`Max Time    : ${opts.maxTime}s per run`);
@@ -256,7 +274,7 @@ function runBenchmark() {
         nextAttempt++;
         const attempt = nextAttempt;
         const seed = ((opts.seed + attempt * 10007) ^ (attempt * 2654435761)) >>> 0;
-        return { attempt, seed, maxTime: opts.maxTime, latency: opts.latency, inputInterval: opts.inputInterval };
+        return { attempt, seed, maxTime: opts.maxTime, latency: opts.latency, inputInterval: opts.inputInterval, radar: opts.radar };
     }
 
     function handleRunResult(data) {

@@ -161,3 +161,49 @@ def test_benchmark_sprint_scoring_metrics():
         "avgMaxMass",
     ]:
         assert key in scoring, f"Missing scoring metric: {key}"
+
+
+def test_benchmark_sprint_radar_controller():
+    """Run sprint benchmark with dedicated sprint radar controller and verify JSON report."""
+    cmd = [
+        "node",
+        "sim/benchmark.js",
+        "--sprint",
+        "--radar", "sprint",
+        "--runs", "2",
+        "--max-time", "60",
+        "--seed", "1",
+        "--workers", "1",
+        "--json"
+    ]
+    res = subprocess.run(
+        cmd,
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8"
+    )
+    assert res.returncode == 0, f"Sprint radar benchmark failed:\nSTDERR: {res.stderr}\nSTDOUT: {res.stdout}"
+
+    stdout = res.stdout
+    assert "Sprint Radar (Season 2)" in stdout
+    marker = "--- JSON OUTPUT ---"
+    assert marker in stdout, "Missing JSON marker in sprint radar benchmark output"
+    data = json.loads(stdout.split(marker)[1].strip())
+
+    assert data["options"]["radar"] == "sprint"
+    assert data["validRunsCount"] == 2
+    scoring = data["scoring"]
+    assert scoring["avgCoins"] > 0
+    for key in [
+        "avgCoins",
+        "medianCoins",
+        "p90Coins",
+        "maxCoins",
+        "avgCoinsPerSec",
+        "survivalRate",
+        "survivedCount",
+        "avgKills",
+        "avgMaxMass",
+    ]:
+        assert key in scoring, f"Missing scoring metric: {key}"
