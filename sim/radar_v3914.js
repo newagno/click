@@ -63,9 +63,10 @@ function getCompiledRadarScript(botPyPath) {
     return cachedCompiledScript;
 }
 
-function createRadarController({ world, playerSnake, latencyMs = 80, botPyPath = null }) {
+function createRadarController({ world, playerSnake, latencyMs = 80, radarIntervalMs = 60, botPyPath = null }) {
     const script = getCompiledRadarScript(botPyPath);
     const blackBox = [];
+    const radarIntervalSec = Math.max(1, radarIntervalMs) / 1000;
 
     const context = {
         window: {
@@ -128,9 +129,9 @@ function createRadarController({ world, playerSnake, latencyMs = 80, botPyPath =
 
     return {
         update(dt) {
-            // 1. Radar evaluation runs every 60ms of simulated game time
+            // 1. Radar evaluation runs at configured interval of simulated game time
             if (world.time >= nextRadarTime) {
-                nextRadarTime = world.time + 0.060;
+                nextRadarTime = world.time + radarIntervalSec;
                 lastDecision = script.runInContext(context);
 
                 const meMass = playerSnake.mass;

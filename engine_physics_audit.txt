@@ -245,3 +245,67 @@ async send(action, metrics, motionSnapshot = this.motion.snapshot()) {
 }
 ```
 
+================================================================================
+C. ОНОВЛЕННЯ СЕЗОНУ 2 (v2.0.10, 2026-12-25) — REA АУДИТ
+================================================================================
+
+Джерело: пасивне захоплення REA (`capture_browser_scenario` -> `export_web_scripts`)
+Актуальний бандл: `cryptosnake.min.js?ver=2.0.10&build=71c22b28cb780d32`
+Розмір: `309,118` байт (+44.3% до `v1.8.0` `214,209` байт)
+SHA-256: `71c22b28cb780d32e316e7669a4c8712e1759e3aae8ad0d73b6a7bae77938d9b`
+
+--------------------------------------------------------------------------------
+C.1) Конфігурація Сезону 2 (window.CRYPTOSNAKE_CONFIG_DATA)
+--------------------------------------------------------------------------------
+- `season`: `"2"` (`seasonStart`: `"2026-12-21T10:00:00+00:00"`, `seasonEnd`: `"2026-12-28T10:00:00+00:00"`)
+- `gameMode`: `"multiplayer"` (перехід із локального `solo` на сервер-авторитарний WebSocket)
+- `gameServerUrl`: `"wss://game-staging.incrypted.com/socket"` (`GET /socket` повертає `capacity: 32, ready: true`)
+- `runTimeLimit`: `600` (жорсткий серверний ліміт забігу — 10 хвилин)
+- `winnerBonusPercent`: `10` (бонус +10% монет гільдії-переможцю)
+- `placePrizes`: `["$150", "$100", "$50"]`, `prizePool`: `"$500"`, `prizeSponsor`: `"PayPilot"`
+- `turnstile.enabled`: `false` (у поточному конфігу, але модуль `CryptoSnakeChallenge` збережено)
+
+--------------------------------------------------------------------------------
+C.2) Звірка фізики CryptoSnakeCore (v1.8.0 vs v2.0.10)
+--------------------------------------------------------------------------------
+Об’єкт `DEFAULTS`, формули фізики та AI ботів байт-у-байт еквівалентні `v1.8.0`:
+- `radius = 2000`, `baseSpeed = 170`, `boostSpeed = 340`, `boostCost = 7`, `minBoostMass = 14`
+- `decayFrom = 400`, `decayRate = 0.01` (гравець); `botDecayFrom = 220`, `botDecayRate = 0.06` (боти)
+- `r(mass) = 10 + Math.min(26, 0.9 * Math.sqrt(Math.max(0, mass)))`
+- `omega(r) = 5.6 / (1 + (r - 12) / 34)`
+- `segDist = 0.48 * r`, `bodyLen = Math.min(320, Math.floor(8 + 0.24 * mass))`
+- Колізії: `0.62 * r` vs `0.9 * other.r`
+- Економіка/дроп: `ownCoinMultiplier = 2`, `killBounty = 0.15`, `deathDropShare = 0.75`, `foodTarget = 800`, `maxDrops = 1200`
+- AI ботів (`updateBots`): `aggro` 35%, `leadDist = 60 + 3 * r`, `searchR = 380 px` (`0x23410`)
+
+--------------------------------------------------------------------------------
+C.3) 6 нових клієнтських модулів v2.0.10
+--------------------------------------------------------------------------------
+1. `CryptoSnakeWireCodec`: бінарний delta-кодек снапшотів арени (zigzag/varint, до 2 MB, прив’язка `sequence`/`base`).
+2. `CryptoSnakeNetTransport` (`protocol: "cryptosnake-mp"`):
+   - Авторизація `auth` з `ticket` (від `multiplayer_start`) і `resume` через `sessionStorage['cryptosnake-mp']`.
+   - Повідомлення: вхідні `welcome`, `s`, `ev`, `error`; вихідні `auth`, `resume`, `in`, `ack`, `ping`.
+   - Обмеження клієнта: `inputIntervalMs = 50` мс (макс. 20 команд/с), `controlsSuppressed` (повторні однакові команди не шлються до `200` мс), дроп при `bufferedAmount > 32768`.
+   - Буфер інтерполяції: `renderDelay = 100` мс, прогнозування власної змійки (`predictionEnabled`, `reconciliation: 'spring'`), реконект до ~12 с (`0x2ee0` мс).
+3. `CryptoSnakeArenaStatus`: кожні 10 с опитує `GET https://game-staging.incrypted.com/socket` (`online`/`capacity: 32`/`players`).
+4. `CryptoSnakeDeathFx`: візуальні ефекти смерті.
+5. `CryptoSnakePerformance`: телеметрія фреймтаймів (`?diagnostics=1`).
+6. `CryptoSnakeDiagnostics`: діагностичний оверлей (`?diagnostics=1`).
+
+--------------------------------------------------------------------------------
+C.4) Серверні коди помилок / закриття з’єднання (видимі в клієнті)
+--------------------------------------------------------------------------------
+- `input_rate` (`mp_interrupted_rate`): закриття з’єднання при перевищенні частоти команд.
+- `replaced` (close code `4001` / `0xfa1`) та `active_session`: дозволена лише одна активна сесія.
+- `resume_expired`, `season_ended`, `season_mismatch`, `bad_input`, `bad_message`, `account_suspicious`, `client_update_required`.
+- Нові дії AJAX API (`wp-admin/admin-ajax.php?action=cryptosnake&a=...`): `multiplayer_start`, `multiplayer_cancel`, `history`.
+- `CryptoSnakeMotion` / `CryptoSnakeVerifiedRun` збережено для `solo`-режиму (`motionVersion: 3`).
+
+--------------------------------------------------------------------------------
+C.5) Оновлення DOM/UI та доступність відладки
+--------------------------------------------------------------------------------
+- Додано: `cs-run-timer`, `cs-run-remaining`, `cs-ping`, `cs-ping-value`, `cs-occupancy`, `cs-occupancy-label`, `cs-online-players`, `cs-queue-cancel`, `cs-history`, `cs-history-list`, `cs-history-status`, `cs-history-toggle`.
+- Замінено: `cs-trustee*` -> `cs-paypilot*` (`cs-paypilot`, `cs-paypilot-err`, `cs-paypilot-hint`).
+- `window.__cryptosnake` (доступ до `transport`, `state`, `cam`) експортується лише при `CryptoSnakeWP.debug === true` (у продакшені `false`). `window.__activeWorld` відсутній.
+
+

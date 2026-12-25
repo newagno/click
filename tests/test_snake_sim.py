@@ -114,3 +114,50 @@ def test_benchmark_cli_execution():
     assert "headToHead" in cats
     assert "headToBodySmall" in cats
     assert "headToBodyBig" in cats
+
+
+def test_benchmark_sprint_scoring_metrics():
+    """Run sprint preset with short max-time and verify scoring metrics in report and JSON."""
+    cmd = [
+        "node",
+        "sim/benchmark.js",
+        "--sprint",
+        "--runs", "2",
+        "--max-time", "60",
+        "--seed", "1",
+        "--workers", "1",
+        "--json"
+    ]
+    res = subprocess.run(
+        cmd,
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        encoding="utf-8"
+    )
+    assert res.returncode == 0, f"Sprint benchmark failed:\nSTDERR: {res.stderr}\nSTDOUT: {res.stdout}"
+
+    stdout = res.stdout
+    assert "SCORING / SPRINT METRICS:" in stdout
+
+    marker = "--- JSON OUTPUT ---"
+    assert marker in stdout, "Missing JSON marker in sprint benchmark output"
+    data = json.loads(stdout.split(marker)[1].strip())
+
+    assert data["options"]["sprint"] is True
+    assert data["options"]["inputInterval"] == 50
+    assert data["options"]["latency"] == 120
+
+    scoring = data["scoring"]
+    for key in [
+        "avgCoins",
+        "medianCoins",
+        "p90Coins",
+        "maxCoins",
+        "avgCoinsPerSec",
+        "survivalRate",
+        "survivedCount",
+        "avgKills",
+        "avgMaxMass",
+    ]:
+        assert key in scoring, f"Missing scoring metric: {key}"

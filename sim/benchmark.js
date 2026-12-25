@@ -23,13 +23,13 @@ const { createRadarController } = require('./radar_v3914.js');
 // WORKER THREAD LOGIC
 // ═══════════════════════════════════════════════════════════════════
 if (!isMainThread) {
-    const { attempt, seed, maxTime, latency } = workerData;
+    const { attempt, seed, maxTime, latency, inputInterval = 60 } = workerData;
     const dt = 1 / 60;
 
     const world = new World({ seed });
     world.fillBots();
     const player = world.addSnake({ name: 'Player', guild: 'near', bot: false });
-    const radar = createRadarController({ world, playerSnake: player, latencyMs: latency });
+    const radar = createRadarController({ world, playerSnake: player, latencyMs: latency, radarIntervalMs: inputInterval });
 
     let massSum = 0;
     let ticks = 0;
@@ -90,10 +90,16 @@ function parseArgs(argv) {
         runs: 10,
         maxTime: 3600,
         latency: 80,
+        inputInterval: 60,
+        sprint: false,
         seed: 42,
         workers: defaultWorkers,
         json: false
     };
+
+    let hasMaxTime = false;
+    let hasLatency = false;
+    let hasInputInterval = false;
 
     for (let i = 2; i < argv.length; i++) {
         const arg = argv[i];
@@ -101,8 +107,18 @@ function parseArgs(argv) {
             args.runs = parseInt(argv[++i], 10);
         } else if (arg === '--max-time' && i + 1 < argv.length) {
             args.maxTime = parseFloat(argv[++i]);
+            hasMaxTime = true;
         } else if (arg === '--latency' && i + 1 < argv.length) {
             args.latency = parseFloat(argv[++i]);
+            hasLatency = true;
+        } else if (arg === '--input-interval' && i + 1 < argv.length) {
+            const parsed = parseFloat(argv[++i]);
+            if (parsed > 0) {
+                args.inputInterval = parsed;
+                hasInputInterval = true;
+            }
+        } else if (arg === '--sprint') {
+            args.sprint = true;
         } else if (arg === '--seed' && i + 1 < argv.length) {
             args.seed = parseInt(argv[++i], 10);
         } else if (arg === '--workers' && i + 1 < argv.length) {
@@ -111,7 +127,19 @@ function parseArgs(argv) {
             args.json = true;
         }
     }
+
+    if (args.sprint) {
+        if (!hasMaxTime) args.maxTime = 600;
+        if (!hasLatency) args.latency = 120;
+        if (!hasInputInterval) args.inputInterval = 50;
+    }
+
     return args;
+}
+
+function quantile(sortedArr, q) {
+    if (!sortedArr || sortedArr.length === 0) return 0;
+    return sortedArr[Math.min(sortedArr.length - 1, Math.floor(q * sortedArr.length))];
 }
 
 /**
@@ -147,12 +175,12 @@ function calculatePoissonCI(deaths, exposureTime) {
     };
 }
 
-function runSingleSimulationSync({ attempt, seed, maxTime, latency }) {
+function runSingleSimulationSync({ attempt, seed, maxTime, latency, inputInterval = 60 }) {
     const dt = 1 / 60;
     const world = new World({ seed });
     world.fillBots();
     const player = world.addSnake({ name: 'Player', guild: 'near', bot: false });
-    const radar = createRadarController({ world, playerSnake: player, latencyMs: latency });
+    const radar = createRadarController({ world, playerSnake: player, latencyMs: latency, radarIntervalMs: inputInterval });
 
     let massSum = 0;
     let ticks = 0;
@@ -209,9 +237,11 @@ function runBenchmark() {
 
     console.log('='.repeat(80));
     console.log(`CryptoSnake Offline Simulation Benchmark (v3.9.16 Radar)`);
+    console.log(`Mode        : ${opts.sprint ? 'Sprint 600s' : 'Standard'}`);
     console.log(`Target Runs : ${opts.runs} valid runs (excluding spawn deaths < 45s)`);
     console.log(`Max Time    : ${opts.maxTime}s per run`);
     console.log(`Latency     : ${opts.latency}ms`);
+    console.log(`Input Rate  : ${opts.inputInterval}ms (${(1000 / opts.inputInterval).toFixed(1)} Hz)`);
     console.log(`Base Seed   : ${opts.seed}`);
     console.log(`Workers     : ${opts.workers}`);
     console.log(`Blackbox Dir: ${blackboxDir}`);
@@ -226,7 +256,7 @@ function runBenchmark() {
         nextAttempt++;
         const attempt = nextAttempt;
         const seed = ((opts.seed + attempt * 10007) ^ (attempt * 2654435761)) >>> 0;
-        return { attempt, seed, maxTime: opts.maxTime, latency: opts.latency };
+        return { attempt, seed, maxTime: opts.maxTime, latency: opts.latency, inputInterval: opts.inputInterval };
     }
 
     function handleRunResult(data) {
@@ -336,6 +366,52 @@ function runBenchmark() {
         console.log(`MTTF (1 / λ)      : ${mttfSec.toFixed(1)}s (${mttfMin.toFixed(2)} min | ${mttfHours.toFixed(2)} hours)`);
         console.log('-'.repeat(80));
 
+        const coinsSorted = validRuns.map(r => r.coins).sort((a, b) => a - b);
+        const totalCoins = validRuns.reduce((acc, r) => acc + r.coins, 0);
+        const totalKills = validRuns.reduce((acc, r) => acc + r.kills, 0);
+        const totalMaxMass = validRuns.reduce((acc, r) => acc + r.maxMass, 0);
+        const survivedRuns = validRuns.filter(r => r.finishReason === 'timeout');
+        const survivedCount = survivedRuns.length;
+        const survivalRate = validRuns.length > 0 ? survivedCount / validRuns.length : 0;
+        const avgCoins = validRuns.length > 0 ? totalCoins / validRuns.length : 0;
+        const medianCoins = quantile(coinsSorted, 0.5);
+        const p90Coins = quantile(coinsSorted, 0.9);
+        const maxCoins = coinsSorted.length > 0 ? coinsSorted[coinsSorted.length - 1] : 0;
+        const minCoins = coinsSorted.length > 0 ? coinsSorted[0] : 0;
+        const avgCoinsPerSec = totalExposureSec > 0 ? totalCoins / totalExposureSec : 0;
+        const avgKills = validRuns.length > 0 ? totalKills / validRuns.length : 0;
+        const avgMaxMass = validRuns.length > 0 ? totalMaxMass / validRuns.length : 0;
+        const survivedAvgCoins = survivedCount > 0
+            ? survivedRuns.reduce((acc, r) => acc + r.coins, 0) / survivedCount
+            : 0;
+        const survivedMaxCoins = survivedCount > 0
+            ? Math.max(...survivedRuns.map(r => r.coins))
+            : 0;
+
+        const scoring = {
+            survivedCount,
+            survivalRate,
+            avgCoins,
+            medianCoins,
+            p90Coins,
+            maxCoins,
+            minCoins,
+            avgCoinsPerSec,
+            avgKills,
+            avgMaxMass,
+            survivedAvgCoins,
+            survivedMaxCoins
+        };
+
+        console.log('SCORING / SPRINT METRICS:');
+        console.log(`  Survival Rate          : ${survivedCount} / ${validRuns.length} (${(survivalRate * 100).toFixed(1)}%)`);
+        console.log(`  Coins (avg / med / p90): ${avgCoins.toFixed(1)} / ${medianCoins.toFixed(0)} / ${p90Coins.toFixed(0)} (min: ${minCoins}, max: ${maxCoins})`);
+        console.log(`  Avg Coins / sec        : ${avgCoinsPerSec.toFixed(2)}`);
+        console.log(`  Avg Kills              : ${avgKills.toFixed(2)}`);
+        console.log(`  Avg Max Mass           : ${avgMaxMass.toFixed(1)}`);
+        console.log(`  Survived-Only Coins    : avg ${survivedAvgCoins.toFixed(1)} / max ${survivedMaxCoins}`);
+        console.log('-'.repeat(80));
+
         console.log('DEATH CAUSE BREAKDOWN:');
         const pct = (n) => deathsCount > 0 ? ((n / deathsCount) * 100).toFixed(1) + '%' : '0.0%';
         console.log(`  1. Arena Border (Wall)                     : ${deathCategories.wall} (${pct(deathCategories.wall)})`);
@@ -357,6 +433,7 @@ function runBenchmark() {
             mttfSec: mttfSec,
             mttfMin: mttfMin,
             mttfHours: mttfHours,
+            scoring: scoring,
             deathCategories: deathCategories,
             runs: validRuns
         };
