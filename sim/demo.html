@@ -1,0 +1,608 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="UTF-8">
+<title>CryptoSnake — Офлайн-демонстрація та реплеєр (Курсова робота)</title>
+<style>
+  :root {
+    --bg: #0b0e17;
+    --panel: #121727;
+    --border: #232c46;
+    --text: #e6ecff;
+    --muted: #8b99be;
+    --near: #00ec97;
+    --eth: #6f8cff;
+    --sol: #9945ff;
+    --warn: #ffb020;
+    --danger: #ff4d6d;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    overflow: hidden;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 16px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  header h1 {
+    font-size: 14px;
+    margin: 0;
+    font-weight: 600;
+    letter-spacing: 0.2px;
+  }
+  .badge {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: #1b243d;
+    border: 1px solid var(--border);
+    color: var(--near);
+  }
+  main {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 1fr 290px;
+    min-height: 0;
+  }
+  .stage {
+    position: relative;
+    background: #070a12;
+    overflow: hidden;
+  }
+  canvas#arena {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  .hud-pill {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    background: rgba(11, 14, 23, 0.85);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 8px 12px;
+    font-size: 12px;
+    line-height: 1.5;
+    backdrop-filter: blur(6px);
+    pointer-events: none;
+  }
+  .hud-pill strong { color: #fff; font-variant-numeric: tabular-nums; }
+  .hud-boost {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 10px;
+    font-weight: 700;
+    background: #1e2842;
+    color: var(--muted);
+  }
+  .hud-boost.on { background: #ffb020; color: #111; }
+  .minimap-wrap {
+    position: absolute;
+    right: 12px;
+    bottom: 12px;
+    width: 148px;
+    height: 148px;
+    background: rgba(11, 14, 23, 0.86);
+    border: 1px solid var(--border);
+    border-radius: 50%;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  aside {
+    background: var(--panel);
+    border-left: 1px solid var(--border);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    overflow-y: auto;
+  }
+  .card {
+    background: #0e1320;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px;
+  }
+  .card h2 {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+    color: var(--muted);
+    margin: 0 0 8px 0;
+  }
+  .kv {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 4px 8px;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .kv .k { color: var(--muted); }
+  .kv .v { color: var(--text); font-weight: 600; }
+  .toggles label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    margin-bottom: 5px;
+    cursor: pointer;
+    color: #cbd5f5;
+  }
+  .feed {
+    max-height: 190px;
+    overflow-y: auto;
+    font-size: 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .feed-item {
+    padding: 4px 6px;
+    border-radius: 6px;
+    background: #141b2d;
+    border-left: 2px solid var(--near);
+    cursor: pointer;
+  }
+  .feed-item.death { border-left-color: var(--danger); }
+  .feed-item:hover { background: #1c2640; }
+  canvas#chart {
+    width: 100%;
+    height: 92px;
+    display: block;
+    background: #0a0e19;
+    border-radius: 6px;
+  }
+  footer {
+    background: var(--panel);
+    border-top: 1px solid var(--border);
+    padding: 8px 14px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  button, select, input[type="file"]::file-selector-button {
+    background: #1a233b;
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 5px 10px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  button:hover { background: #243154; }
+  button.primary { background: #00b878; color: #051610; border-color: #00d98d; font-weight: 600; }
+  #scrubber { flex: 1; accent-color: var(--near); cursor: pointer; }
+  .time-lbl { font-size: 12px; font-variant-numeric: tabular-nums; min-width: 96px; text-align: right; color: var(--muted); }
+  .empty {
+    position: absolute; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+    color: var(--muted); font-size: 14px; text-align: center; padding: 24px;
+  }
+</style>
+</head>
+<body>
+<header>
+  <div style="display:flex;align-items:center;gap:10px;">
+    <h1>CryptoSnake — Офлайн-демонстрація агента</h1>
+    <span class="badge" id="meta-badge">завантаження…</span>
+  </div>
+  <div style="display:flex;align-items:center;gap:8px;">
+    <input type="file" id="file-input" accept=".json" title="Завантажити інший demo_replay.json">
+  </div>
+</header>
+
+<main>
+  <div class="stage">
+    <canvas id="arena"></canvas>
+    <div class="hud-pill" id="hud">
+      <div>Монети: <strong id="h-coins">0</strong> (<span id="h-cps">0.0</span>/с)
+        <span class="hud-boost" id="h-boost">BOOST</span>
+      </div>
+      <div>Маса: <strong id="h-mass">0</strong> · Фраги: <strong id="h-kills">0</strong> · Фаза: <strong id="h-phase">1</strong></div>
+      <div>Небезпека: <strong id="h-danger">0</strong> · Маневр: <strong id="h-evade">0°</strong> · RTT: <strong id="h-rtt">120 мс</strong></div>
+    </div>
+    <div class="minimap-wrap"><canvas id="minimap" width="148" height="148"></canvas></div>
+    <div class="empty" id="empty-msg">
+      Не знайдено <code>logs/demo_replay.js</code>.<br>
+      Запусти <code>node sim/record_demo.js</code> або обери файл <code>demo_replay.json</code> вгорі.
+    </div>
+  </div>
+
+  <aside>
+    <div class="card">
+      <h2>Підсумки забігу</h2>
+      <div class="kv" id="summary-kv"></div>
+    </div>
+    <div class="card">
+      <h2>Динаміка монет</h2>
+      <canvas id="chart" width="246" height="92"></canvas>
+    </div>
+    <div class="card toggles">
+      <h2>Візуалізація</h2>
+      <label><input type="checkbox" id="opt-rays" checked> Віялові промені та вектор курсу</label>
+      <label><input type="checkbox" id="opt-cluster" checked> Цільовий кластер дропів</label>
+      <label><input type="checkbox" id="opt-border" checked> Безпечний радіус арени</label>
+      <label><input type="checkbox" id="opt-names" checked> Імена ботів</label>
+    </div>
+    <div class="card" style="flex:1;min-height:120px;display:flex;flex-direction:column;">
+      <h2>Події (клік = стрибок)</h2>
+      <div class="feed" id="feed"></div>
+    </div>
+  </aside>
+</main>
+
+<footer>
+  <button class="primary" id="btn-play">▶ Пауза</button>
+  <select id="speed">
+    <option value="0.5">0.5×</option>
+    <option value="1">1×</option>
+    <option value="2" selected>2×</option>
+    <option value="4">4×</option>
+    <option value="8">8×</option>
+    <option value="16">16×</option>
+  </select>
+  <input type="range" id="scrubber" min="0" max="0" value="0">
+  <span class="time-lbl" id="time-lbl">00:00 / 00:00</span>
+</footer>
+
+<script src="../logs/demo_replay.js"></script>
+<script>
+(() => {
+  const GUILD_COLORS = { near: '#00EC97', eth: '#6F8CFF', sol: '#9945FF' };
+  const GUILD_IDX = ['#00EC97', '#6F8CFF', '#9945FF'];
+  const arenaCanvas = document.getElementById('arena');
+  const ctx = arenaCanvas.getContext('2d');
+  const mmCanvas = document.getElementById('minimap');
+  const mmCtx = mmCanvas.getContext('2d');
+  const chartCanvas = document.getElementById('chart');
+  const chCtx = chartCanvas.getContext('2d');
+
+  const btnPlay = document.getElementById('btn-play');
+  const speedSel = document.getElementById('speed');
+  const scrubber = document.getElementById('scrubber');
+  const timeLbl = document.getElementById('time-lbl');
+  const feedEl = document.getElementById('feed');
+  const emptyMsg = document.getElementById('empty-msg');
+
+  const optRays = document.getElementById('opt-rays');
+  const optCluster = document.getElementById('opt-cluster');
+  const optBorder = document.getElementById('opt-border');
+  const optNames = document.getElementById('opt-names');
+
+  let replay = null;
+  let frameIdx = 0;
+  let playing = true;
+  let lastTs = 0;
+  let acc = 0;
+
+  function fmtTime(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+  }
+
+  function resize() {
+    const rect = arenaCanvas.parentElement.getBoundingClientRect();
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    arenaCanvas.width = Math.max(1, Math.floor(rect.width * dpr));
+    arenaCanvas.height = Math.max(1, Math.floor(rect.height * dpr));
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function loadReplay(data) {
+    if (!data || !data.frames || !data.frames.length) return;
+    replay = data;
+    frameIdx = 0;
+    acc = 0;
+    playing = true;
+    emptyMsg.style.display = 'none';
+    scrubber.max = String(replay.frames.length - 1);
+    scrubber.value = '0';
+    btnPlay.textContent = '❚❚ Пауза';
+
+    const m = replay.meta;
+    document.getElementById('meta-badge').textContent =
+      `radar: ${m.radar} · seed: ${m.seed} · RTT: ${m.latencyMs} мс · ${m.survived ? 'ВИЖИВ' : 'СМЕРТЬ'}`;
+    document.getElementById('h-rtt').textContent = m.latencyMs + ' мс';
+
+    const kv = document.getElementById('summary-kv');
+    kv.innerHTML = [
+      ['Тривалість', `${m.duration.toFixed(1)} с`],
+      ['Фінальні монети', m.coins.toLocaleString('uk-UA')],
+      ['Темп', `${m.coinsPerSec} мон/с`],
+      ['Дропи / їжа', (m.foodAndDropCoins || 0).toLocaleString('uk-UA')],
+      ['Bounty (фраги)', `${(m.bountyCoins || 0).toLocaleString('uk-UA')} (${m.kills})`],
+      ['Макс. маса', m.maxMass.toLocaleString('uk-UA')],
+      ['Частка бусту', `${m.boostPct}%`],
+      ['Частка ухилень', `${m.evadePct}%`]
+    ].map(([k, v]) => `<div class="k">${k}</div><div class="v">${v}</div>`).join('');
+
+    feedEl.innerHTML = '';
+    for (const ev of (replay.events || [])) {
+      const div = document.createElement('div');
+      div.className = 'feed-item' + (ev.kind === 'player_death' ? ' death' : '');
+      div.textContent = ev.kind === 'player_death'
+        ? `[${fmtTime(ev.t)}] СМЕРТЬ: ${ev.killer}${ev.segIdx != null ? ' (seg ' + ev.segIdx + ')' : ''}`
+        : `[${fmtTime(ev.t)}] +${ev.bounty} за ${ev.victim}`;
+      div.onclick = () => {
+        const idx = replay.frames.findIndex(fr => fr.t >= ev.t - 1.5);
+        if (idx >= 0) { frameIdx = idx; scrubber.value = String(idx); render(); }
+      };
+      feedEl.appendChild(div);
+    }
+    drawChart(0);
+    render();
+  }
+
+  function drawChart(curT) {
+    if (!replay || !replay.chart || !replay.chart.length) return;
+    const w = chartCanvas.width, h = chartCanvas.height;
+    chCtx.clearRect(0, 0, w, h);
+    const maxT = Math.max(1, replay.meta.duration);
+    const maxC = Math.max(100, replay.meta.coins);
+
+    chCtx.strokeStyle = '#1d2740';
+    chCtx.lineWidth = 1;
+    for (let i = 1; i <= 3; i++) {
+      const y = (h / 4) * i;
+      chCtx.beginPath(); chCtx.moveTo(0, y); chCtx.lineTo(w, y); chCtx.stroke();
+    }
+
+    chCtx.strokeStyle = '#00ec97';
+    chCtx.lineWidth = 2;
+    chCtx.beginPath();
+    for (let i = 0; i < replay.chart.length; i++) {
+      const pt = replay.chart[i];
+      const x = (pt.t / maxT) * (w - 8) + 4;
+      const y = h - 6 - (pt.c / maxC) * (h - 14);
+      if (i === 0) chCtx.moveTo(x, y); else chCtx.lineTo(x, y);
+    }
+    chCtx.stroke();
+
+    const cx = (curT / maxT) * (w - 8) + 4;
+    chCtx.strokeStyle = '#ffb020';
+    chCtx.lineWidth = 1;
+    chCtx.beginPath(); chCtx.moveTo(cx, 0); chCtx.lineTo(cx, h); chCtx.stroke();
+  }
+
+  function drawSnake(pts, radius, color, boosting, shield, isPlayer, name) {
+    if (!pts || pts.length < 2) return;
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    if (boosting) {
+      ctx.shadowColor = color;
+      ctx.shadowBlur = 14;
+    }
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = shield ? 0.55 : 0.92;
+    ctx.lineWidth = Math.max(4, radius * 1.85);
+    ctx.beginPath();
+    ctx.moveTo(pts[0], pts[1]);
+    for (let i = 2; i < pts.length; i += 2) ctx.lineTo(pts[i], pts[i + 1]);
+    ctx.stroke();
+
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = isPlayer ? '#ffffff' : color;
+    ctx.beginPath();
+    ctx.arc(pts[0], pts[1], Math.max(3, radius * (isPlayer ? 0.55 : 0.35)), 0, Math.PI * 2);
+    ctx.fill();
+
+    if (isPlayer) {
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(pts[0], pts[1], radius + 2, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (optNames.checked && name) {
+      ctx.globalAlpha = 0.85;
+      ctx.fillStyle = '#d5e0ff';
+      ctx.font = '11px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(name, pts[0], pts[1] - radius - 6);
+    }
+    ctx.restore();
+  }
+
+  function render() {
+    if (!replay) return;
+    const fr = replay.frames[frameIdx];
+    const rect = arenaCanvas.parentElement.getBoundingClientRect();
+    const vw = rect.width, vh = rect.height;
+    const R = replay.meta.arenaRadius || 2000;
+    const scale = Math.min(vw, vh) / 980;
+
+    ctx.fillStyle = '#070a12';
+    ctx.fillRect(0, 0, vw, vh);
+
+    ctx.save();
+    ctx.translate(vw / 2, vh / 2);
+    ctx.scale(scale, scale);
+    ctx.translate(-fr.px, -fr.py);
+
+    // Subtle background grid
+    ctx.strokeStyle = '#12192c';
+    ctx.lineWidth = 1;
+    const gx0 = Math.floor((fr.px - vw / scale) / 100) * 100;
+    const gy0 = Math.floor((fr.py - vh / scale) / 100) * 100;
+    ctx.beginPath();
+    for (let x = gx0; x <= fr.px + vw / scale; x += 100) {
+      ctx.moveTo(x, fr.py - vh / scale); ctx.lineTo(x, fr.py + vh / scale);
+    }
+    for (let y = gy0; y <= fr.py + vh / scale; y += 100) {
+      ctx.moveTo(fr.px - vw / scale, y); ctx.lineTo(fr.px + vw / scale, y);
+    }
+    ctx.stroke();
+
+    // Arena wall & safe radius
+    ctx.strokeStyle = '#ff4d6d';
+    ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.arc(0, 0, R, 0, Math.PI * 2); ctx.stroke();
+
+    if (optBorder.checked && fr.d && fr.d.sr) {
+      ctx.strokeStyle = 'rgba(255, 176, 32, 0.35)';
+      ctx.setLineDash([12, 10]);
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(0, 0, fr.d.sr, 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // Food & drops
+    const food = fr.f || [];
+    for (let i = 0; i < food.length; i += 5) {
+      const fx = food[i], fy = food[i + 1], fv = food[i + 2], fg = food[i + 3], fk = food[i + 4];
+      const rad = Math.min(13, 3.5 + 2.0 * Math.sqrt(fv));
+      ctx.fillStyle = GUILD_IDX[fg] || '#ccc';
+      ctx.globalAlpha = fk === 2 ? 0.45 : 0.95;
+      ctx.beginPath(); ctx.arc(fx, fy, rad, 0, Math.PI * 2); ctx.fill();
+      if (fk === 1) {
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      }
+    }
+    ctx.globalAlpha = 1;
+
+    // Target cluster marker
+    if (optCluster.checked && fr.d && fr.d.cx !== null && fr.d.cy !== null) {
+      ctx.strokeStyle = fr.d.ps ? 'rgba(0, 236, 151, 0.55)' : 'rgba(255, 77, 109, 0.55)';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([6, 6]);
+      ctx.beginPath(); ctx.moveTo(fr.px, fr.py); ctx.lineTo(fr.d.cx, fr.d.cy); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath(); ctx.arc(fr.d.cx, fr.d.cy, 16, 0, Math.PI * 2); ctx.stroke();
+    }
+
+    // Enemy snakes
+    for (const s of (fr.s || [])) {
+      drawSnake(s.p, s.r, GUILD_COLORS[s.g] || '#888', s.b, s.sh, false, s.n);
+    }
+
+    // Player snake
+    drawSnake(fr.pp, fr.pr, GUILD_COLORS[replay.meta.playerGuild] || '#00EC97', fr.pb, fr.psh, true, 'YOU');
+
+    // Radar whiskers & target steering vector
+    if (optRays.checked && fr.d) {
+      const dg = fr.d.dg || 0;
+      const rayColor = dg >= 4 ? '#ff4d6d' : (dg >= 2 ? '#ffb020' : 'rgba(0,236,151,0.55)');
+      const spread = [-0.42, -0.21, 0, 0.21, 0.42];
+      ctx.strokeStyle = rayColor;
+      ctx.lineWidth = 1.4;
+      for (const s of spread) {
+        const a = fr.d.ang + s;
+        ctx.beginPath();
+        ctx.moveTo(fr.px, fr.py);
+        ctx.lineTo(fr.px + Math.cos(a) * 145, fr.py + Math.sin(a) * 145);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(fr.px, fr.py);
+      ctx.lineTo(fr.px + Math.cos(fr.d.ang) * 95, fr.py + Math.sin(fr.d.ang) * 95);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+
+    // HUD
+    document.getElementById('h-coins').textContent = fr.pc.toLocaleString('uk-UA');
+    document.getElementById('h-cps').textContent = (fr.pc / Math.max(0.1, fr.t)).toFixed(1);
+    document.getElementById('h-mass').textContent = fr.pm.toLocaleString('uk-UA');
+    document.getElementById('h-kills').textContent = fr.pk;
+    document.getElementById('h-phase').textContent = fr.d ? fr.d.ph : 1;
+    document.getElementById('h-danger').textContent = fr.d ? fr.d.dg : 0;
+    document.getElementById('h-evade').textContent = (fr.d ? fr.d.ev : 0) + '°';
+    const hb = document.getElementById('h-boost');
+    hb.className = 'hud-boost' + (fr.pb ? ' on' : '');
+    timeLbl.textContent = `${fmtTime(fr.t)} / ${fmtTime(replay.meta.duration)}`;
+
+    // Minimap
+    const mw = mmCanvas.width, mr = mw / 2 - 4, sc = mr / R;
+    mmCtx.clearRect(0, 0, mw, mw);
+    mmCtx.fillStyle = '#090d18';
+    mmCtx.beginPath(); mmCtx.arc(mw / 2, mw / 2, mr + 2, 0, Math.PI * 2); mmCtx.fill();
+    mmCtx.strokeStyle = 'rgba(255,77,109,0.5)';
+    mmCtx.lineWidth = 1.5;
+    mmCtx.stroke();
+    const mm = fr.mm || [];
+    for (let i = 0; i < mm.length; i += 3) {
+      mmCtx.fillStyle = mm[i + 2] >= 250 ? '#ff6b81' : '#5f709c';
+      mmCtx.beginPath();
+      mmCtx.arc(mw / 2 + mm[i] * sc, mw / 2 + mm[i + 1] * sc, mm[i + 2] >= 250 ? 2.5 : 1.7, 0, Math.PI * 2);
+      mmCtx.fill();
+    }
+    mmCtx.fillStyle = '#00ec97';
+    mmCtx.beginPath();
+    mmCtx.arc(mw / 2 + fr.px * sc, mw / 2 + fr.py * sc, 3.6, 0, Math.PI * 2);
+    mmCtx.fill();
+
+    drawChart(fr.t);
+  }
+
+  function loop(ts) {
+    if (!lastTs) lastTs = ts;
+    const dtReal = Math.min(0.1, (ts - lastTs) / 1000);
+    lastTs = ts;
+    if (replay && playing) {
+      const hz = replay.meta.sampleHz || 15;
+      acc += dtReal * parseFloat(speedSel.value) * hz;
+      if (acc >= 1) {
+        const step = Math.floor(acc);
+        acc -= step;
+        frameIdx = Math.min(replay.frames.length - 1, frameIdx + step);
+        scrubber.value = String(frameIdx);
+        render();
+        if (frameIdx >= replay.frames.length - 1) {
+          playing = false;
+          btnPlay.textContent = '↻ Спочатку';
+        }
+      }
+    }
+    requestAnimationFrame(loop);
+  }
+
+  btnPlay.onclick = () => {
+    if (!replay) return;
+    if (frameIdx >= replay.frames.length - 1) frameIdx = 0;
+    playing = !playing;
+    btnPlay.textContent = playing ? '❚❚ Пауза' : '▶ Грати';
+  };
+  scrubber.oninput = () => {
+    frameIdx = parseInt(scrubber.value, 10) || 0;
+    render();
+  };
+  document.getElementById('file-input').onchange = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try { loadReplay(JSON.parse(reader.result)); }
+      catch (err) { alert('Невалідний JSON: ' + err.message); }
+    };
+    reader.readAsText(file);
+  };
+
+  if (window.DEMO_REPLAY) loadReplay(window.DEMO_REPLAY);
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
